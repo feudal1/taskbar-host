@@ -1,0 +1,580 @@
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Console]::InputEncoding = New-Object System.Text.UTF8Encoding $false
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+$src = @'
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using Microsoft.Win32;
+[ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IVolDeviceEnumerator {
+  void EnumAudioEndpoints(int dataFlow, uint dwStateMask, out IntPtr ppDevices);
+  void GetDefaultAudioEndpoint(int dataFlow, int role, out IVolDevice ppEndpoint);
+}
+[ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IVolDevice {
+  void Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
+}
+[ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IVolEndpoint {
+  void RegisterControlChangeNotify(IntPtr pNotify);
+  void UnregisterControlChangeNotify(IntPtr pNotify);
+  void GetChannelCount(out uint pnChannelCount);
+  void SetMasterVolumeLevel(float fLevelDB, ref Guid pguidEventContext);
+  void SetMasterVolumeLevelScalar(float fLevel, ref Guid pguidEventContext);
+  void GetMasterVolumeLevel(out float pfLevelDB);
+  void GetMasterVolumeLevelScalar(out float pfLevel);
+  void SetChannelVolumeLevel(uint nChannel, float fLevelDB, ref Guid pguidEventContext);
+  void SetChannelVolumeLevelScalar(uint nChannel, float fLevel, ref Guid pguidEventContext);
+  void GetChannelVolumeLevel(uint nChannel, out float pfLevelDB);
+  void GetChannelVolumeLevelScalar(uint nChannel, out float pfLevel);
+  void SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, ref Guid pguidEventContext);
+  void GetMute([MarshalAs(UnmanagedType.Bool)] out bool pbMute);
+}
+[ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
+public class VolDeviceEnumerator { }
+public static class WinAct {
+  public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+  static EnumProc keep;
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr hWnd);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int nMax);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+  public delegate IntPtr HookProc(int nCode, IntPtr wParam, IntPtr lParam);
+  [DllImport("user32.dll", SetLastError=true)] public static extern IntPtr SetWindowsHookEx(int idHook, HookProc lpfn, IntPtr hMod, uint dwThreadId);
+  [DllImport("user32.dll")] public static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern int GetMessage(out MSG msg, IntPtr hWnd, uint min, uint max);
+  [DllImport("user32.dll")] public static extern bool TranslateMessage(ref MSG msg);
+  [DllImport("user32.dll")] public static extern IntPtr DispatchMessage(ref MSG msg);
+  [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT pt);
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int x, y; }
+  [StructLayout(LayoutKind.Sequential)] public struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam; public IntPtr lParam; public uint time; public POINT pt; }
+  [StructLayout(LayoutKind.Sequential)] public struct MSLLHOOKSTRUCT { public POINT pt; public uint mouseData, flags, time; public IntPtr extra; }
+  [StructLayout(LayoutKind.Sequential)] public struct KBDLLHOOKSTRUCT { public uint vkCode, scanCode, flags, time; public IntPtr extra; }
+  static HookProc mouseProc;
+  static HookProc keyProc;
+  static IntPtr mouseHook;
+  static IntPtr keyHook;
+  static RECT[] qqCloseRects = new RECT[0];
+  static EnumProc qqKeep;
+  static int qqGuardStarted;
+  static Dictionary<long, WINDOWPLACEMENT> qqPark = new Dictionary<long, WINDOWPLACEMENT>();
+  static object qqParkGate = new object();
+  static int qqParkStarted;
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+  [DllImport("user32.dll")] public static extern bool GetWindowPlacement(IntPtr hWnd, ref WINDOWPLACEMENT place);
+  [DllImport("user32.dll")] public static extern bool SetWindowPlacement(IntPtr hWnd, ref WINDOWPLACEMENT place);
+  [DllImport("user32.dll")] public static extern int GetDpiForWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern bool GetMonitorInfo(IntPtr monitor, ref MONITORINFO info);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern bool SetProp(IntPtr hWnd, string name, IntPtr data);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr GetProp(IntPtr hWnd, string name);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr RemoveProp(IntPtr hWnd, string name);
+  [StructLayout(LayoutKind.Sequential)] public struct MONITORINFO { public int cbSize; public RECT rcMonitor; public RECT rcWork; public int dwFlags; }
+  [StructLayout(LayoutKind.Sequential)] public struct WINDOWPLACEMENT { public int length, flags, showCmd; public POINT ptMinPosition, ptMaxPosition; public RECT rcNormalPosition; }
+  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder cls, int nMax);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rc);
+  [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int value, int size);
+  [DllImport("kernel32.dll")] public static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern bool QueryFullProcessImageName(IntPtr h, int flags, StringBuilder exe, ref int size);
+  [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h);
+  [StructLayout(LayoutKind.Sequential)] public struct POWERSTATUS { public byte ACLineStatus; public byte BatteryFlag; public byte BatteryLifePercent; public byte SystemStatusFlag; public int BatteryLifeTime; public int BatteryFullLifeTime; }
+  [DllImport("kernel32.dll")] public static extern bool GetSystemPowerStatus(out POWERSTATUS status);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int left, top, right, bottom; }
+  public static string ExePath(IntPtr hWnd, out uint pid) {
+    pid = 0; GetWindowThreadProcessId(hWnd, out pid); if (pid == 0) return "";
+    IntPtr h = OpenProcess(0x1000, false, pid); if (h == IntPtr.Zero) return "";
+    try { var sb = new StringBuilder(1024); int n = sb.Capacity;
+      if (!QueryFullProcessImageName(h, 0, sb, ref n)) return "";
+      return sb.ToString();
+    } finally { CloseHandle(h); }
+  }
+  public static string ExeOf(IntPtr hWnd, out uint pid) {
+    string path = ExePath(hWnd, out pid);
+    return path.Length == 0 ? "" : System.IO.Path.GetFileName(path);
+  }
+  public static bool IsTaskButton(IntPtr hWnd, uint selfPid) {
+    if (!IsWindowVisible(hWnd) && !IsIconic(hWnd)) return false;
+    if ((GetWindowLong(hWnd, -20) & 0x80) != 0) return false;
+    int cloaked; DwmGetWindowAttribute(hWnd, 14, out cloaked, 4); if (cloaked != 0 && !IsIconic(hWnd)) return false;
+    RECT rc; if (!GetWindowRect(hWnd, out rc)) return false;
+    if (!IsIconic(hWnd) && (rc.right - rc.left < 80 || rc.bottom - rc.top < 80)) return false;
+    if (GetWindowTextLength(hWnd) <= 0) return false;
+    uint pid; string path = ExePath(hWnd, out pid);
+    if (pid == 0 || pid == selfPid) return false;
+    string exe = System.IO.Path.GetFileName(path);
+    var cls = new StringBuilder(256); GetClassName(hWnd, cls, cls.Capacity);
+    string c = cls.ToString();
+    if (c == "Progman" || c == "WorkerW" || c == "Shell_TrayWnd" || c == "Shell_SecondaryTrayWnd" || c == "Dwm") return false;
+    if (exe.Equals("dwm.exe", StringComparison.OrdinalIgnoreCase)) return false;
+    if (exe.Equals("explorer.exe", StringComparison.OrdinalIgnoreCase) && c != "CabinetWClass") return false;
+    if (exe.Equals("SearchHost.exe", StringComparison.OrdinalIgnoreCase)) return false;
+    if (exe.Equals("StartMenuExperienceHost.exe", StringComparison.OrdinalIgnoreCase)) return false;
+    if (exe.Equals("ShellExperienceHost.exe", StringComparison.OrdinalIgnoreCase)) return false;
+    if (exe.Equals("TextInputHost.exe", StringComparison.OrdinalIgnoreCase)) return false;
+    return true;
+  }
+  public static string Apps(uint selfPid) {
+    var list = new List<string>();
+    keep = (h, l) => {
+      if (!IsTaskButton(h, selfPid)) return true;
+      uint pid; string path = ExePath(h, out pid);
+      var title = new StringBuilder(512); GetWindowText(h, title, title.Capacity);
+      string text = title.ToString().Replace("\t", " ").Replace("\r", " ").Replace("\n", " ").Replace("\u001e", " ");
+      list.Add(h.ToInt64() + "\t" + (IsParked(h) || IsIconic(h) ? "m" : "v") + "\t" + path + "\t" + text);
+      return true;
+    };
+    EnumWindows(keep, IntPtr.Zero);
+    return list.Count == 0 ? "none" : string.Join("\u001e", list.ToArray());
+  }
+  public static bool IsUsable(IntPtr hWnd, string exe) {
+    if (!IsWindowVisible(hWnd) && !IsIconic(hWnd)) return false;
+    if ((GetWindowLong(hWnd, -20) & 0x80) != 0) return false;
+    int cloaked; DwmGetWindowAttribute(hWnd, 14, out cloaked, 4); if (cloaked != 0 && !IsIconic(hWnd)) return false;
+    RECT rc; if (!GetWindowRect(hWnd, out rc)) return false;
+    if (!IsIconic(hWnd) && (rc.right - rc.left < 80 || rc.bottom - rc.top < 80)) return false;
+    uint pid; string name = ExeOf(hWnd, out pid);
+    if (!name.Equals(exe, StringComparison.OrdinalIgnoreCase)) return false;
+    var cls = new StringBuilder(256); GetClassName(hWnd, cls, cls.Capacity);
+    if (exe.Equals("explorer.exe", StringComparison.OrdinalIgnoreCase)) return cls.ToString() == "CabinetWClass";
+    return GetWindowTextLength(hWnd) > 0;
+  }
+  public static string Foreground() {
+    IntPtr h = GetForegroundWindow(); if (h == IntPtr.Zero) return "none";
+    IntPtr root = GetAncestor(h, 2); if (root != IntPtr.Zero) h = root;
+    uint pid; string exe = ExeOf(h, out pid); if (exe.Length == 0) return "none";
+    return pid + " " + h.ToInt64() + " " + exe;
+  }
+  public static string List(string exe) {
+    var list = new List<string>();
+    keep = (h, l) => { if (IsUsable(h, exe)) list.Add(h.ToInt64() + (IsParked(h) || IsIconic(h) ? " m" : " v")); return true; };
+    EnumWindows(keep, IntPtr.Zero);
+    return list.Count == 0 ? "none" : string.Join("|", list.ToArray());
+  }
+  public static string Alive(long hwnd) {
+    IntPtr h = new IntPtr(hwnd);
+    if (!IsWindow(h)) return "no";
+    if (IsParked(h)) return "min";
+    if (!IsWindowVisible(h) && !IsIconic(h)) return "no";
+    if (!IsIconic(h)) { int cloaked; DwmGetWindowAttribute(h, 14, out cloaked, 4); if (cloaked != 0) return "no"; }
+    return IsIconic(h) ? "min" : "yes";
+  }
+  static bool IsParked(IntPtr h) {
+    lock (qqParkGate) { return qqPark.ContainsKey(h.ToInt64()); }
+  }
+  static string ParkPath() {
+    string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "work-project-flow");
+    try { System.IO.Directory.CreateDirectory(dir); } catch { }
+    return System.IO.Path.Combine(dir, "qq-park.txt");
+  }
+  static void SaveParkLocked() {
+    var lines = new List<string>();
+    foreach (var kv in qqPark) {
+      WINDOWPLACEMENT wp = kv.Value;
+      lines.Add(kv.Key + "|" + wp.flags + "|" + wp.showCmd + "|" + wp.ptMinPosition.x + "|" + wp.ptMinPosition.y + "|" + wp.ptMaxPosition.x + "|" + wp.ptMaxPosition.y + "|" + wp.rcNormalPosition.left + "|" + wp.rcNormalPosition.top + "|" + wp.rcNormalPosition.right + "|" + wp.rcNormalPosition.bottom);
+    }
+    try { System.IO.File.WriteAllLines(ParkPath(), lines.ToArray()); } catch { }
+  }
+  static void LoadPark() {
+    string path = ParkPath();
+    if (!System.IO.File.Exists(path)) return;
+    string[] lines; try { lines = System.IO.File.ReadAllLines(path); } catch { return; }
+    lock (qqParkGate) {
+      foreach (string line in lines) {
+        string[] p = line.Split('|');
+        if (p.Length != 11) continue;
+        try {
+          long hwnd = long.Parse(p[0]);
+          IntPtr win = new IntPtr(hwnd);
+          if (!IsWindow(win) || GetProp(win, "MyQqPark") == IntPtr.Zero) continue;
+          WINDOWPLACEMENT wp = new WINDOWPLACEMENT();
+          wp.length = Marshal.SizeOf(typeof(WINDOWPLACEMENT));
+          wp.flags = int.Parse(p[1]); wp.showCmd = int.Parse(p[2]);
+          wp.ptMinPosition.x = int.Parse(p[3]); wp.ptMinPosition.y = int.Parse(p[4]);
+          wp.ptMaxPosition.x = int.Parse(p[5]); wp.ptMaxPosition.y = int.Parse(p[6]);
+          wp.rcNormalPosition.left = int.Parse(p[7]); wp.rcNormalPosition.top = int.Parse(p[8]);
+          wp.rcNormalPosition.right = int.Parse(p[9]); wp.rcNormalPosition.bottom = int.Parse(p[10]);
+          qqPark[hwnd] = wp;
+        } catch { }
+      }
+      SaveParkLocked();
+    }
+  }
+  static void Unpark(IntPtr h) {
+    WINDOWPLACEMENT wp = new WINDOWPLACEMENT();
+    lock (qqParkGate) {
+      long key = h.ToInt64();
+      if (!qqPark.ContainsKey(key)) return;
+      wp = qqPark[key];
+      qqPark.Remove(key);
+      SaveParkLocked();
+    }
+    RemoveProp(h, "MyQqPark");
+    wp.length = Marshal.SizeOf(typeof(WINDOWPLACEMENT));
+    SetWindowPlacement(h, ref wp);
+  }
+  static void MinimizeHwnd(IntPtr h) {
+    if (!IsWindow(h)) return;
+    if (IsParked(h)) Unpark(h);
+    if (IsIconic(h)) return;
+    ShowWindow(h, 6);
+  }
+  public static void Minimize(long hwnd) {
+    MinimizeHwnd(new IntPtr(hwnd));
+  }
+  public static void Activate(long hwnd) {
+    IntPtr h = new IntPtr(hwnd);
+    if (!IsWindow(h)) return;
+    Unpark(h);
+    IntPtr fg = GetForegroundWindow();
+    uint fgPid;
+    uint fgThread = fg == IntPtr.Zero ? 0 : GetWindowThreadProcessId(fg, out fgPid);
+    uint pid;
+    uint targetThread = GetWindowThreadProcessId(h, out pid);
+    uint currentThread = GetCurrentThreadId();
+    bool fgAttached = fgThread != 0 && fgThread != currentThread && AttachThreadInput(currentThread, fgThread, true);
+    bool targetAttached = targetThread != 0 && targetThread != currentThread && targetThread != fgThread && AttachThreadInput(currentThread, targetThread, true);
+    try {
+      if (IsIconic(h)) ShowWindow(h, 9); else ShowWindow(h, 5);
+      BringWindowToTop(h);
+      SetForegroundWindow(h);
+    } finally {
+      if (targetAttached) AttachThreadInput(currentThread, targetThread, false);
+      if (fgAttached) AttachThreadInput(currentThread, fgThread, false);
+    }
+  }
+  static bool IsQqMain(IntPtr h) {
+    if (!IsWindowVisible(h) || IsIconic(h)) return false;
+    uint pid; string exe = ExeOf(h, out pid);
+    if (!exe.Equals("QQ.exe", StringComparison.OrdinalIgnoreCase)) return false;
+    var cls = new StringBuilder(256); GetClassName(h, cls, cls.Capacity);
+    if (cls.ToString() != "Chrome_WidgetWin_1") return false;
+    var title = new StringBuilder(64); GetWindowText(h, title, title.Capacity);
+    return title.ToString() == "QQ";
+  }
+  static void RefreshQqCloseRects() {
+    var list = new List<RECT>();
+    qqKeep = (h, l) => {
+      if (!IsQqMain(h)) return true;
+      RECT rc; if (!GetWindowRect(h, out rc)) return true;
+      int w = rc.right - rc.left; int ht = rc.bottom - rc.top;
+      if (w < 200 || ht < 120) return true;
+      list.Add(new RECT { left = rc.right - 80, top = rc.top, right = rc.right - 8, bottom = rc.top + 64 });
+      return true;
+    };
+    EnumWindows(qqKeep, IntPtr.Zero);
+    qqCloseRects = list.ToArray();
+  }
+  static bool ForegroundIsQq() {
+    IntPtr h = GetForegroundWindow(); if (h == IntPtr.Zero) return false;
+    IntPtr root = GetAncestor(h, 2); if (root != IntPtr.Zero) h = root;
+    return IsQqMain(h);
+  }
+  static IntPtr OnQqMouse(int nCode, IntPtr wParam, IntPtr lParam) {
+    if (nCode >= 0) {
+      long msg = wParam.ToInt64();
+      if (msg == 0x201 || msg == 0x202 || msg == 0x204) {
+        MSLLHOOKSTRUCT hs = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
+        RECT[] rects = qqCloseRects;
+        for (int i = 0; i < rects.Length; i++) {
+          RECT r = rects[i];
+          if (hs.pt.x >= r.left && hs.pt.x < r.right && hs.pt.y >= r.top && hs.pt.y < r.bottom) return (IntPtr)1;
+        }
+      }
+    }
+    return CallNextHookEx(mouseHook, nCode, wParam, lParam);
+  }
+  static IntPtr OnQqKey(int nCode, IntPtr wParam, IntPtr lParam) {
+    if (nCode >= 0) {
+      long msg = wParam.ToInt64();
+      if (msg == 0x100 || msg == 0x104) {
+        KBDLLHOOKSTRUCT kb = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
+        bool alt = (kb.flags & 0x20) != 0 || (GetAsyncKeyState(0x12) & 0x8000) != 0;
+        if (kb.vkCode == 0x73 && alt && ForegroundIsQq()) return (IntPtr)1;
+      }
+    }
+    return CallNextHookEx(keyHook, nCode, wParam, lParam);
+  }
+  public static void EnsureQqGuard() {
+    if (System.Threading.Interlocked.Exchange(ref qqGuardStarted, 1) != 0) return;
+    try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { }
+    var thread = new Thread(() => {
+      mouseProc = OnQqMouse;
+      keyProc = OnQqKey;
+      mouseHook = SetWindowsHookEx(14, mouseProc, IntPtr.Zero, 0);
+      keyHook = SetWindowsHookEx(13, keyProc, IntPtr.Zero, 0);
+      var timer = new System.Threading.Timer(_ => { try { RefreshQqCloseRects(); } catch { } }, null, 0, 400);
+      MSG msg;
+      while (GetMessage(out msg, IntPtr.Zero, 0, 0) > 0) {
+        TranslateMessage(ref msg);
+        DispatchMessage(ref msg);
+      }
+      timer.Dispose();
+    });
+    thread.IsBackground = true;
+    thread.Start();
+  }
+  public static string TrayRect() {
+    IntPtr taskbar = FindWindow("Shell_TrayWnd", null);
+    if (taskbar == IntPtr.Zero) return "none";
+    ShowWindow(taskbar, 5);
+    IntPtr tray = FindWindowEx(taskbar, IntPtr.Zero, "TrayNotifyWnd", null);
+    if (tray == IntPtr.Zero) return "none";
+    RECT rc; if (!GetWindowRect(tray, out rc)) return "none";
+    int w = rc.right - rc.left; int h = rc.bottom - rc.top;
+    if (w < 40 || h < 20) return "none";
+    return rc.left + " " + rc.top + " " + w + " " + h;
+  }
+  public static string Battery() {
+    POWERSTATUS s;
+    if (!GetSystemPowerStatus(out s)) return "none";
+    if (s.BatteryFlag == 128 || s.BatteryLifePercent > 100) return "none";
+    int charging = (s.BatteryFlag & 8) != 0 ? 1 : 0;
+    int ac = s.ACLineStatus == 1 ? 1 : 0;
+    return s.BatteryLifePercent + " " + ac + " " + charging;
+  }
+  static IVolEndpoint MasterVolume() {
+    var en = (IVolDeviceEnumerator)new VolDeviceEnumerator();
+    IVolDevice dev;
+    en.GetDefaultAudioEndpoint(0, 0, out dev);
+    Guid iid = typeof(IVolEndpoint).GUID;
+    object obj;
+    dev.Activate(ref iid, 23, IntPtr.Zero, out obj);
+    return (IVolEndpoint)obj;
+  }
+  static string FormatVolume(IVolEndpoint vol) {
+    float level; bool mute; Guid ctx = Guid.Empty;
+    vol.GetMasterVolumeLevelScalar(out level);
+    vol.GetMute(out mute);
+    int pct = (int)Math.Round(level * 100f);
+    if (pct < 0) pct = 0; if (pct > 100) pct = 100;
+    return pct + " " + (mute ? "1" : "0");
+  }
+  public static string Volume() {
+    try { return FormatVolume(MasterVolume()); } catch { return "none"; }
+  }
+  public static string VolumeSet(int pct) {
+    if (pct < 0) pct = 0; if (pct > 100) pct = 100;
+    var vol = MasterVolume();
+    Guid ctx = Guid.Empty;
+    vol.SetMasterVolumeLevelScalar(pct / 100f, ref ctx);
+    bool mute; vol.GetMute(out mute);
+    if (mute && pct > 0) vol.SetMute(false, ref ctx);
+    return FormatVolume(vol);
+  }
+  public static string VolumeMute() {
+    var vol = MasterVolume();
+    Guid ctx = Guid.Empty;
+    bool mute; vol.GetMute(out mute);
+    vol.SetMute(!mute, ref ctx);
+    return FormatVolume(vol);
+  }
+  static IntPtr OnQqParkMouse(int nCode, IntPtr wParam, IntPtr lParam) {
+    if (nCode >= 0 && wParam.ToInt64() == 0x201) {
+      MSLLHOOKSTRUCT hs = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
+      IntPtr hit = WindowFromPoint(hs.pt);
+      if (hit != IntPtr.Zero) {
+        IntPtr root = GetAncestor(hit, 2); if (root != IntPtr.Zero) hit = root;
+        if (IsQqMain(hit)) {
+          RECT rc;
+          if (GetWindowRect(hit, out rc)) {
+            int dpi = GetDpiForWindow(hit); if (dpi < 96) dpi = 96;
+            int btn = dpi * 46 / 96; int cap = dpi * 36 / 96;
+            int minL = rc.right - btn * 3; int minR = rc.right - btn * 2;
+            if (hs.pt.x >= minL && hs.pt.x < minR && hs.pt.y >= rc.top && hs.pt.y < rc.top + cap) {
+              IntPtr target = hit;
+              System.Threading.ThreadPool.QueueUserWorkItem(delegate(object state) {
+                try { MinimizeHwnd((IntPtr)state); } catch { }
+              }, target);
+              return (IntPtr)1;
+            }
+          }
+        }
+      }
+    }
+    return CallNextHookEx(mouseHook, nCode, wParam, lParam);
+  }
+  public static void EnsureQqPark() {
+    if (System.Threading.Interlocked.Exchange(ref qqParkStarted, 1) != 0) return;
+    try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { }
+    LoadPark();
+    long[] parked;
+    lock (qqParkGate) {
+      parked = new long[qqPark.Count];
+      qqPark.Keys.CopyTo(parked, 0);
+    }
+    for (int i = 0; i < parked.Length; i++) {
+      try { MinimizeHwnd(new IntPtr(parked[i])); } catch { }
+    }
+    var thread = new Thread(() => {
+      mouseProc = OnQqParkMouse;
+      mouseHook = SetWindowsHookEx(14, mouseProc, IntPtr.Zero, 0);
+      MSG msg;
+      while (GetMessage(out msg, IntPtr.Zero, 0, 0) > 0) {
+        TranslateMessage(ref msg);
+        DispatchMessage(ref msg);
+      }
+    });
+    thread.IsBackground = true;
+    thread.Start();
+  }
+  [DllImport("shell32.dll", CharSet=CharSet.Unicode)] public static extern int SHGetKnownFolderPath(ref Guid id, int flags, IntPtr token, out IntPtr path);
+  static string ResolveExe(string raw) {
+    if (string.IsNullOrEmpty(raw)) return "";
+    if (!raw.StartsWith("{")) return raw;
+    int end = raw.IndexOf('}');
+    Guid id;
+    if (end < 2 || !Guid.TryParse(raw.Substring(1, end - 1), out id)) return raw;
+    IntPtr ptr;
+    if (SHGetKnownFolderPath(ref id, 0, IntPtr.Zero, out ptr) != 0 || ptr == IntPtr.Zero) return "";
+    string root = Marshal.PtrToStringUni(ptr);
+    Marshal.FreeCoTaskMem(ptr);
+    string rest = raw.Substring(end + 1).TrimStart('\\');
+    return string.IsNullOrEmpty(rest) ? root : System.IO.Path.Combine(root, rest);
+  }
+  static IntPtr FindExeWindow(string exeName) {
+    IntPtr hidden = IntPtr.Zero;
+    IntPtr visible = IntPtr.Zero;
+    int bestVis = -1;
+    int bestHid = -1;
+    keep = (h, l) => {
+      uint pid; string exe = ExeOf(h, out pid);
+      if (!exe.Equals(exeName, StringComparison.OrdinalIgnoreCase)) return true;
+      if (GetWindowTextLength(h) <= 0) return true;
+      RECT rc; if (!GetWindowRect(h, out rc)) return true;
+      int area = Math.Abs((rc.right - rc.left) * (rc.bottom - rc.top));
+      if (IsWindowVisible(h)) { if (area >= bestVis) { visible = h; bestVis = area; } }
+      else if (area >= bestHid) { hidden = h; bestHid = area; }
+      return true;
+    };
+    EnumWindows(keep, IntPtr.Zero);
+    return visible != IntPtr.Zero ? visible : hidden;
+  }
+  static IntPtr FindNotifyHost(string exeName) {
+    IntPtr found = IntPtr.Zero;
+    keep = (h, l) => {
+      var cls = new StringBuilder(180); GetClassName(h, cls, cls.Capacity);
+      string c = cls.ToString();
+      if (c != "Electron_NotifyIconHostWindow" && c.IndexOf("TrayIcon") < 0) return true;
+      uint pid; string exe = ExeOf(h, out pid);
+      if (!exe.Equals(exeName, StringComparison.OrdinalIgnoreCase)) return true;
+      found = h;
+      return false;
+    };
+    EnumWindows(keep, IntPtr.Zero);
+    return found;
+  }
+  static bool ClickNotifyHost(string exeName, int uid) {
+    IntPtr host = FindNotifyHost(exeName);
+    if (host == IntPtr.Zero) return false;
+    PostMessage(host, 0x8001, (IntPtr)uid, (IntPtr)0x201);
+    return true;
+  }
+  public static string NotifyIcons() {
+    var list = new List<string>();
+    RegistryKey root = Registry.CurrentUser.OpenSubKey(@"Control Panel\NotifyIconSettings");
+    if (root == null) return "none";
+    foreach (string name in root.GetSubKeyNames()) {
+      if (list.Count >= 16) break;
+      RegistryKey sub = root.OpenSubKey(name);
+      if (sub == null) continue;
+      try {
+        object promoted = sub.GetValue("IsPromoted");
+        if (!(promoted is int) || (int)promoted != 1) continue;
+        string exe = ResolveExe(Convert.ToString(sub.GetValue("ExecutablePath")));
+        if (exe.Length == 0 || !System.IO.File.Exists(exe)) continue;
+        string baseName = System.IO.Path.GetFileNameWithoutExtension(exe);
+        if (baseName.Equals("OneDrive", StringComparison.OrdinalIgnoreCase)) continue;
+        if (Process.GetProcessesByName(baseName).Length == 0) continue;
+        byte[] png = sub.GetValue("IconSnapshot") as byte[];
+        string b64 = png == null || png.Length == 0 ? "" : Convert.ToBase64String(png);
+        string label = baseName.Replace("\t", " ").Replace("\u001e", " ");
+        list.Add(name + "\t" + label + "\t" + b64);
+      } catch { }
+      finally { sub.Close(); }
+    }
+    root.Close();
+    return list.Count == 0 ? "none" : string.Join("\u001e", list.ToArray());
+  }
+  public static string NotifyClick(string id) {
+    if (id.Length == 0) return "err id";
+    for (int i = 0; i < id.Length; i++) { if (id[i] < '0' || id[i] > '9') return "err id"; }
+    RegistryKey sub = Registry.CurrentUser.OpenSubKey(@"Control Panel\NotifyIconSettings\" + id);
+    if (sub == null) return "err missing";
+    string exe; int uid = 0;
+    try {
+      exe = ResolveExe(Convert.ToString(sub.GetValue("ExecutablePath")));
+      object uidObj = sub.GetValue("UID");
+      if (uidObj is int) uid = (int)uidObj;
+    } finally { sub.Close(); }
+    if (exe.Length == 0) return "err path";
+    string baseName = System.IO.Path.GetFileName(exe);
+    if (ClickNotifyHost(baseName, uid)) return "ok";
+    if (baseName.Equals("QQ.exe", StringComparison.OrdinalIgnoreCase)) return "err no-tray-host";
+    IntPtr h = FindExeWindow(baseName);
+    if (h == IntPtr.Zero) {
+      try { Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true }); return "ok"; }
+      catch (Exception ex) { return "err " + ex.Message.Replace("\r", " ").Replace("\n", " "); }
+    }
+    Unpark(h);
+    Activate(h.ToInt64());
+    return "ok";
+  }
+  public static void Search() {
+    keybd_event(0x5B, 0, 0, UIntPtr.Zero);
+    keybd_event(0x53, 0, 0, UIntPtr.Zero);
+    keybd_event(0x53, 0, 2, UIntPtr.Zero);
+    keybd_event(0x5B, 0, 2, UIntPtr.Zero);
+  }
+}
+'@
+Add-Type -TypeDefinition $src -Language CSharp
+[WinAct]::EnsureQqPark()
+while ($true) {
+  $line = [Console]::In.ReadLine()
+  if ($null -eq $line) { break }
+  $line = $line.Trim()
+  if ($line -eq '') { continue }
+  try {
+    if ($line -eq 'search') { [WinAct]::Search(); [Console]::Out.WriteLine('ok') }
+    elseif ($line -eq 'tray') { [Console]::Out.WriteLine([WinAct]::TrayRect()) }
+    elseif ($line -eq 'fg') { [Console]::Out.WriteLine([WinAct]::Foreground()) }
+    elseif ($line -eq 'battery') { [Console]::Out.WriteLine([WinAct]::Battery()) }
+    elseif ($line -eq 'vol') { [Console]::Out.WriteLine([WinAct]::Volume()) }
+    elseif ($line -eq 'volmute') { [Console]::Out.WriteLine([WinAct]::VolumeMute()) }
+    elseif ($line.StartsWith('volset ')) { [Console]::Out.WriteLine([WinAct]::VolumeSet([int]$line.Substring(7))) }
+    elseif ($line.StartsWith('apps ')) { [Console]::Out.WriteLine([WinAct]::Apps([uint32]$line.Substring(5))) }
+    elseif ($line -eq 'nicons') { [Console]::Out.WriteLine([WinAct]::NotifyIcons()) }
+    elseif ($line.StartsWith('nclick ')) { [Console]::Out.WriteLine([WinAct]::NotifyClick($line.Substring(7).Trim())) }
+    elseif ($line.StartsWith('alive ')) { [Console]::Out.WriteLine([WinAct]::Alive([int64]$line.Substring(6))) }
+    elseif ($line.StartsWith('list ')) { [Console]::Out.WriteLine([WinAct]::List($line.Substring(5))) }
+    elseif ($line.StartsWith('min ')) { [WinAct]::Minimize([int64]$line.Substring(4)); [Console]::Out.WriteLine('ok') }
+    elseif ($line.StartsWith('act ')) { [WinAct]::Activate([int64]$line.Substring(4)); [Console]::Out.WriteLine('ok') }
+    else { [Console]::Out.WriteLine('err unknown') }
+  } catch { [Console]::Out.WriteLine('err ' + $_.Exception.Message) }
+  [Console]::Out.Flush()
+}
+

@@ -1,0 +1,452 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Linq;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+namespace TaskbarHost
+{
+    /// <summary>
+    /// electronAPI 兼容层的原生实现。方法名与 preload 暴露给任务栏页的一致，
+    /// 返回值结构与 src/electronApiTypes.ts 对应类型对齐。
+    /// </summary>
+    public class Bridge
+    {
+        readonly AppContext _ctx;
+        readonly Dictionary<string, string> _iconCache = new();
+        VolumePopupForm _volumePopup;
+        MenuPopupForm _menuPopup;
+
+        public Bridge(AppContext ctx) { _ctx = ctx; }
+
+        public void Dispatch(WebViewForm source, long id, string method, object[] args)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var result = await Invoke(method, args ?? new object[0]);
+                    BeginOnUi(source, () => source.PostReply(id, result));
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn($"bridge {method} 失败", ex);
+                    BeginOnUi(source, () => source.PostReply(id, null, ex.Message));
+                }
+            });
+        }
+
+        static void BeginOnUi(Control target, Action action)
+        {
+            if (target.IsDisposed) return;
+            try { target.BeginInvoke(action); }
+            catch (ObjectDisposedException) { }
+        }
+
+        static string Str(object[] args, int i) =>
+            args.Length > i && args[i] != null ? args[i].ToString() : "";
+
+        static int Num(object[] args, int i) =>
+            args.Length > i && int.TryParse(args[i]?.ToString(), out var n) ? n : 0;
+
+        async Task<object> Invoke(string method, object[] args)
+        {
+            var win = _ctx.WindowHelper;
+            switch (method)
+            {
+                case "listTaskbarShortcuts": return await ListTaskbarShortcuts();
+                case "launchTaskbarShortcut": return ShellOpen(Str(args, 0));
+                case "removeTaskbarShortcut": return RemoveTaskbarShortcut(Str(args, 0));
+                case "listOpenWindows": return await ListOpenWindows();
+                case "toggleOpenWindow": return await ToggleOpenWindow(Str(args, 0));
+                case "listTrayIcons": return await ListTrayIcons();
+                case "clickTrayIcon": return await ClickTrayIcon(Str(args, 0));
+                case "getTaskbarBattery": return await GetBattery();
+                case "getTaskbarVolume": return ParseVolume(await win.SendLineAsync("vol"));
+                case "setTaskbarVolume": return ParseVolume(await win.SendLineAsync("volset " + Num(args, 0)));
+                case "toggleTaskbarMute": return ParseVolume(await win.SendLineAsync("volmute"));
+                case "toggleVolumePopup": return ToggleVolumePopup();
+                case "togglePageMenu": return ToggleMenuPopup();
+                case "openAppPage": return OpenAppPage(Str(args, 0));
+                case "openTaskManager": return ShellOpen("taskmgr");
+                case "showDesktopSubtitle": return await ShowDesktopSubtitle(Str(args, 0));
+                case "toggleTouchKeyboard": return ToggleTouchKeyboard();
+                case "toggleVirtualTouchpad":
+                    return new { success = false, message = "虚拟触摸板还没迁移到 C# 宿主", open = false };
+                case "sendVirtualTouchpad":
+                    return new { success = false, message = "虚拟触摸板还没迁移到 C# 宿主" };
+                case "quitDesktopApp":
+                    BeginOnUi(_ctx.Bar, _ctx.Quit);
+                    return new { success = true, message = "" };
+                default:
+                    throw new Exception("未知方法: " + method);
+            }
+        }
+
+        // ---------- 快捷方式 ----------
+
+        static string PinnedDir() => Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "Microsoft", "Internet Explorer", "Quick Launch", "User Pinned", "TaskBar");
+
+        async Task<object> ListTaskbarShortcuts()
+        {
+            var dir = PinnedDir();
+            var result = await Task.Run(() =>
+            {
+                var rows = new List<object>();
+                if (!Directory.Exists(dir)) return rows;
+                var files = Directory.GetFiles(dir, "*.lnk")
+                    .OrderBy(f => f, StringComparer.CurrentCulture);
+                foreach (var lnk in files)
+                {
+                    var name = Path.GetFileNameWithoutExtension(lnk);
+                    var icon = "";
+                    var target = LnkTarget(lnk);
+                    foreach (var candidate in LnkIconCandidates(lnk, target))
+                    {
+                        icon = FileIconDataUrl(candidate);
+                        if (icon.Length > 0) break;
+                    }
+                    rows.Add(new { name, lnkPath = lnk, iconDataUrl = icon });
+                }
+                return rows;
+            });
+            return result;
+        }
+
+        /// <summary>读 .lnk 的目标与图标路径（WScript.Shell，与 Electron shell.readShortcutLink 等价）。</summary>
+        static string LnkTarget(string lnkPath)        {
+            try
+            {
+                var t = Type.GetTypeFromProgID("WScript.Shell");
+                dynamic wsh = Activator.CreateInstance(t);
+                try
+                {
+                    dynamic lnk = wsh.CreateShortcut(lnkPath);
+                    var target = (lnk.TargetPath as string) ?? "";
+                    return Environment.ExpandEnvironmentVariables(target);
+                }
+                finally { System.Runtime.InteropServices.Marshal.ReleaseComObject(wsh); }
+            }
+            catch { return ""; }
+        }
+
+        /// <summary>右键移除固定快捷方式：只允许删 Quick Launch\User Pinned\TaskBar 内的 .lnk。</summary>
+        static object RemoveTaskbarShortcut(string lnkPath)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(lnkPath)) return new { success = false, message = "路径为空" };
+                var pinned = Path.GetFullPath(PinnedDir());
+                var full = Path.GetFullPath(lnkPath);
+                if (!full.StartsWith(pinned, StringComparison.OrdinalIgnoreCase)
+                    || !full.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
+                {
+                    return new { success = false, message = "只能删除任务栏固定快捷方式" };
+                }
+                if (!File.Exists(full)) return new { success = true, message = "快捷方式已不存在" };
+                File.Delete(full);
+                Log.Info("已删除任务栏快捷方式 " + full);
+                return new { success = true, message = "" };
+            }
+            catch (Exception ex)
+            {
+                return new { success = false, message = ex.Message };
+            }
+        }
+
+        static IEnumerable<string> LnkIconCandidates(string lnkPath, string target)
+        {
+            var icon = "";
+            try
+            {
+                var t = Type.GetTypeFromProgID("WScript.Shell");
+                dynamic wsh = Activator.CreateInstance(t);
+                try
+                {
+                    dynamic lnk = wsh.CreateShortcut(lnkPath);
+                    var raw = (lnk.IconLocation as string) ?? "";
+                    icon = Environment.ExpandEnvironmentVariables(raw.Split(',')[0].Trim());
+                }
+                finally { System.Runtime.InteropServices.Marshal.ReleaseComObject(wsh); }
+            }
+            catch { }
+            if (icon.Length > 0) yield return icon;
+            if (target.Length > 0) yield return target;
+            yield return lnkPath;
+        }
+
+        /// <summary>文件图标 → 32px PNG dataURL（exe 用关联图标，图片直接缩放）。</summary>
+        string FileIconDataUrl(string file)
+        {
+            if (string.IsNullOrEmpty(file) || !File.Exists(file)) return "";
+            if (_iconCache.TryGetValue(file, out var cached)) return cached;
+            var dataUrl = "";
+            try
+            {
+                var ext = Path.GetExtension(file).ToLowerInvariant();
+                using var ms = new MemoryStream();
+                if (ext is ".ico" or ".png" or ".bmp")
+                {
+                    using var img = Image.FromFile(file);
+                    using var bmp = new Bitmap(32, 32);
+                    using (var g = Graphics.FromImage(bmp))
+                    {
+                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        g.DrawImage(img, 0, 0, 32, 32);
+                    }
+                    bmp.Save(ms, ImageFormat.Png);
+                    dataUrl = "data:image/png;base64," + Convert.ToBase64String(ms.ToArray());
+                }
+                else
+                {
+                    using var icon = Icon.ExtractAssociatedIcon(file);
+                    if (icon != null)
+                    {
+                        using var bmp = new Bitmap(32, 32);
+                        using (var g = Graphics.FromImage(bmp))
+                        {
+                            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                            g.DrawIcon(icon, new Rectangle(0, 0, 32, 32));
+                        }
+                        bmp.Save(ms, ImageFormat.Png);
+                        dataUrl = "data:image/png;base64," + Convert.ToBase64String(ms.ToArray());
+                    }
+                }
+            }
+            catch { dataUrl = ""; }
+            _iconCache[file] = dataUrl;
+            return dataUrl;
+        }
+
+        // ---------- 窗口列表与切换 ----------
+
+        async Task<object> ListOpenWindows()
+        {
+            var line = await _ctx.WindowHelper.SendLineAsync($"apps {Native.CurrentPid}");
+            if (string.IsNullOrEmpty(line) || line == "none" || line.StartsWith("err")) return Array.Empty<object>();
+            var rows = new List<object>();
+            foreach (var row in line.Split('\u001e'))
+            {
+                var parts = row.Split('\t');
+                if (parts.Length < 4 || !long.TryParse(parts[0], out var hwnd)) continue;
+                var minimized = parts[1] == "m";
+                var exePath = parts[2];
+                var title = string.Join("\t", parts, 3, parts.Length - 3);
+                var icon = FileIconDataUrl(exePath);
+                var active = !minimized && _ctx.LastExternalForegroundHwnd == hwnd.ToString();
+                rows.Add(new { hwnd = hwnd.ToString(), title, minimized, active, iconDataUrl = icon });
+            }
+            return rows;
+        }
+
+        async Task<object> ToggleOpenWindow(string hwnd)
+        {
+            if (string.IsNullOrEmpty(hwnd) || !hwnd.All(char.IsDigit))
+                return new { success = false, message = "窗口无效" };
+            var line = await _ctx.WindowHelper.SendLineAsync("apps " + Native.CurrentPid);
+            if (string.IsNullOrEmpty(line) || line == "none" || line.StartsWith("err"))
+                return new { success = false, message = "窗口已关闭" };
+            string flag = null;
+            foreach (var row in line.Split('\u001e'))
+            {
+                var parts = row.Split('\t');
+                if (parts.Length >= 2 && parts[0] == hwnd) { flag = parts[1]; break; }
+            }
+            if (flag == null) return new { success = false, message = "窗口已关闭" };
+            _ctx.SuppressForegroundTracking = true;
+            try
+            {
+                var front = flag == "v" && _ctx.LastExternalForegroundHwnd == hwnd;
+                var cmd = front ? "min " + hwnd : "act " + hwnd;
+                var reply = await _ctx.WindowHelper.SendLineAsync(cmd);
+                if (reply != "ok") return new { success = false, message = string.IsNullOrEmpty(reply) ? "切换窗口失败" : reply };
+                return new { success = true, message = "" };
+            }
+            finally { _ctx.SuppressForegroundTracking = false; }
+        }
+
+        // ---------- 托盘图标 ----------
+
+        async Task<object> ListTrayIcons()
+        {
+            var line = await _ctx.WindowHelper.SendLineAsync("nicons");
+            if (string.IsNullOrEmpty(line) || line == "none" || line.StartsWith("err")) return Array.Empty<object>();
+            var rows = new List<object>();
+            foreach (var row in line.Split('\u001e'))
+            {
+                var parts = row.Split('\t');
+                if (parts.Length < 2 || !parts[0].All(char.IsDigit)) continue;
+                if (parts[1]?.IndexOf("onedrive", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                var name = string.IsNullOrEmpty(parts[1]) ? "托盘" : parts[1];
+                var b64 = parts.Length >= 3 ? parts[2] : "";
+                rows.Add(new
+                {
+                    id = parts[0],
+                    name,
+                    iconDataUrl = string.IsNullOrEmpty(b64) ? "" : "data:image/png;base64," + b64,
+                });
+            }
+            return rows;
+        }
+
+        async Task<object> ClickTrayIcon(string id)
+        {
+            if (string.IsNullOrEmpty(id) || !id.All(char.IsDigit))
+                return new { success = false, message = "托盘图标无效" };
+            var line = await _ctx.WindowHelper.SendLineAsync("nclick " + id);
+            if (line != "ok") return new { success = false, message = line == null || line.Length == 0 ? "打不开托盘图标" : line };
+            return new { success = true, message = "" };
+        }
+
+        // ---------- 电量 / 音量 ----------
+
+        async Task<object> GetBattery()
+        {
+            var line = await _ctx.WindowHelper.SendLineAsync("battery");
+            var parts = (line ?? "").Trim().Split(' ');
+            if (parts.Length < 3 || !int.TryParse(parts[0], out var percent)) return null;
+            return new { percent, charging = parts[1] == "1", ac = parts[2] == "1" };
+        }
+
+        static object ParseVolume(string line)
+        {
+            var parts = (line ?? "").Trim().Split(' ');
+            if (parts.Length < 2 || parts[0] == "none" || parts[0] == "err") return null;
+            if (!int.TryParse(parts[0], out var percent) || percent < 0 || percent > 100) return null;
+            return new { percent, muted = parts[1] == "1" };
+        }
+
+        // ---------- 弹窗 / 打开页面 ----------
+
+        object ToggleVolumePopup()
+        {
+            BeginOnUi(_ctx.Bar, () =>
+            {
+                if (_volumePopup != null && !_volumePopup.IsDisposed)
+                {
+                    _volumePopup.Close();
+                    _volumePopup = null;
+                    return;
+                }
+                _volumePopup = new VolumePopupForm(_ctx);
+                _volumePopup.Closed += (s, e) => _volumePopup = null;
+                _volumePopup.Show();
+            });
+            return new { success = true, message = "" };
+        }
+
+        object ToggleMenuPopup()
+        {
+            BeginOnUi(_ctx.Bar, () =>
+            {
+                if (_menuPopup != null && !_menuPopup.IsDisposed)
+                {
+                    _menuPopup.Close();
+                    _menuPopup = null;
+                    return;
+                }
+                _menuPopup = new MenuPopupForm(_ctx);
+                _menuPopup.Closed += (s, e) => _menuPopup = null;
+                _menuPopup.Show();
+            });
+            return new { success = true, message = "" };
+        }
+
+        object OpenAppPage(string tab)
+        {
+            var query = new Uri(_ctx.Config.Url).Query; // "?shell=taskbar"
+            var basePart = _ctx.Config.Url.Substring(0, _ctx.Config.Url.Length - query.Length);
+            var url = string.IsNullOrEmpty(tab) ? basePart : basePart + "?initialTab=" + Uri.EscapeDataString(tab);
+            return ShellOpen(url);
+        }
+
+        static object ShellOpen(string target)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(target)) return new { success = false, message = "目标为空" };
+                Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+                return new { success = true, message = "" };
+            }
+            catch (Exception ex)
+            {
+                return new { success = false, message = ex.Message };
+            }
+        }
+
+        // ---------- 桌面字幕（python 常驻进程，TCP 8795） ----------
+
+        async Task<object> ShowDesktopSubtitle(string text)
+        {
+            var body = System.Text.RegularExpressions.Regex.Replace(text ?? "", @"\s+", " ").Trim();
+            if (body.Length == 0) return new { success = false, message = "字幕内容为空" };
+            if (await PushSubtitle(body)) return new { success = true, message = "" };
+            var preview = body.Length > 1500 ? body.Substring(0, 1500) + "…" : body;
+            var err = LaunchSubtitle(preview);
+            if (err != null) return new { success = false, message = err };
+            return new { success = true, message = "" };
+        }
+
+        static async Task<bool> PushSubtitle(string text)
+        {
+            try
+            {
+                using var client = new TcpClient();
+                var connect = client.ConnectAsync("127.0.0.1", 8795);
+                if (await Task.WhenAny(connect, Task.Delay(1000)) != connect) return false;
+                using var stream = client.GetStream();
+                var bytes = Encoding.UTF8.GetBytes(text);
+                await stream.WriteAsync(bytes, 0, bytes.Length);
+                return true;
+            }
+            catch { return false; }
+        }
+
+        static string LaunchSubtitle(string text)
+        {
+            var script = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, AppContext.Current.Config.SubtitleScript));
+            if (!File.Exists(script)) return "找不到字幕脚本：" + script;
+            foreach (var exe in new[] { "pythonw", "pyw", "python" })
+            {
+                try
+                {
+                    var psi = new ProcessStartInfo
+                    {
+                        FileName = exe,
+                        Arguments = "\"" + script + "\" \"" + text + "\"",
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                    };
+                    Process.Start(psi);
+                    return null;
+                }
+                catch { /* 换下一个解释器 */ }
+            }
+            return "找不到可用的 Python 解释器";
+        }
+
+        // ---------- 触摸键盘 ----------
+
+        static object ToggleTouchKeyboard()
+        {
+            try
+            {
+                Native.ToggleTouchKeyboard();
+                return new { success = true, message = "" };
+            }
+            catch (Exception ex)
+            {
+                return new { success = false, message = "唤起虚拟键盘失败: " + ex.Message };
+            }
+        }
+    }
+}

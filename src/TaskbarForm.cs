@@ -1,0 +1,183 @@
+using System;
+using System.Drawing;
+using System.IO;
+using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+
+namespace TaskbarHost
+{
+    /// <summary>承载任务栏/弹窗页的 WebView2 无边框窗体：置顶、不进任务栏与 Alt-Tab。</summary>
+    public class WebViewForm : Form
+    {
+        protected readonly AppContext Ctx;
+        protected readonly Microsoft.Web.WebView2.WinForms.WebView2 Web = new() { Dock = DockStyle.Fill };
+        protected CoreWebView2 WebView;
+        Timer _retry;
+        readonly string _url;
+        readonly int _retryMs;
+
+        public WebViewForm(AppContext ctx, string url, int retryMs = 0)
+        {
+            Ctx = ctx;
+            _url = url;
+            _retryMs = retryMs;
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            ShowInTaskbar = false;
+            TopMost = true;
+            BackColor = Color.FromArgb(27, 27, 27);
+            Text = "TaskbarHost";
+            Controls.Add(Web);
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= Native.WS_EX_TOOLWINDOW;
+                return cp;
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            _ = InitWebviewAsync();
+        }
+
+        async System.Threading.Tasks.Task InitWebviewAsync()
+        {
+            try
+            {
+                var dir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "work-project-flow", "TaskbarHostWebView2");
+                Directory.CreateDirectory(dir);
+                var env = await CoreWebView2Environment.CreateAsync(null, dir);
+                await Web.EnsureCoreWebView2Async(env);
+                WebView = Web.CoreWebView2;
+                WebView.Settings.AreDefaultContextMenusEnabled = false;
+                WebView.Settings.IsZoomControlEnabled = false;
+                WebView.Settings.IsStatusBarEnabled = false;
+                _ = WebView.AddScriptToExecuteOnDocumentCreatedAsync(Shim.Script);
+                WebView.WebMessageReceived += OnWebMessage;
+                WebView.NavigationCompleted += OnNavCompleted;
+                WebView.WindowCloseRequested += (s, e) => Close();
+                WebView.Navigate(_url);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("WebView2 初始化失败: " + ex.Message);
+                if (_retryMs > 0) ScheduleRetry();
+            }
+        }
+
+        void OnNavCompleted(object sender, CoreWebView2NavigationCompletedEventArgs e)
+        {
+            if (e.IsSuccess || _retryMs <= 0) return;
+            ScheduleRetry();
+        }
+
+        void ScheduleRetry()
+        {
+            if (_retry != null) return;
+            _retry = new Timer { Interval = _retryMs };
+            _retry.Tick += (s, e) =>
+            {
+                _retry.Stop();
+                _retry.Dispose();
+                _retry = null;
+                try { WebView?.Navigate(_url); } catch { }
+            };
+            _retry.Start();
+        }
+
+        protected virtual void OnWebMessage(object sender, CoreWebView2WebMessageReceivedEventArgs e) { }
+
+        /// <summary>给页面回包：{id, result} 或 {id, error}。</summary>
+        public void PostReply(long id, object result, string error = null)
+        {
+            if (WebView == null) return;
+            var ser = new System.Web.Script.Serialization.JavaScriptSerializer();
+            object payload = error != null ? new { id, error } : new { id, result };
+            try { WebView.PostWebMessageAsJson(ser.Serialize(payload)); }
+            catch (Exception ex) { Log.Warn("PostWebMessage 失败", ex); }
+        }
+
+        /// <summary>不抢焦点地显示（Win+D 之类的窗口隐藏后兜底）。</summary>
+        public void KeepVisible()
+        {
+            if (Visible) return;
+            Native.SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0,
+                Native.SWP_NOACTIVATE | 0x0001 | 0x0002 | 0x0040);
+        }
+
+        protected static float DpiScale()
+        {
+            using (var g = Graphics.FromHwnd(IntPtr.Zero)) return g.DpiX / 96f;
+        }
+    }
+
+    /// <summary>主任务栏：主屏底部整宽一条。</summary>
+    public class TaskbarForm : WebViewForm
+    {
+        public TaskbarForm(AppContext ctx) : base(ctx, ctx.Config.Url, retryMs: 3000)
+        {
+            var b = Screen.PrimaryScreen.Bounds;
+            Bounds = new Rectangle(b.X, b.Bottom - ctx.BarPhysicalHeight(), b.Width, ctx.BarPhysicalHeight());
+        }
+
+        protected override void OnWebMessage(object sender, CoreWebView2WebMessageReceivedEventArgs e)
+        {
+            Shim.Handle(this, Ctx.Bridge, e.WebMessageAsJson);
+        }
+
+        /// <summary>主任务栏关不掉（Alt-F4 当隐藏），只能从托盘/退出按钮走 Quit。</summary>
+        protected override void WndProc(ref Message m)
+        {
+            const int WM_CLOSE = 0x10;
+            if (m.Msg == WM_CLOSE) { Hide(); return; }
+            base.WndProc(ref m);
+        }
+    }
+
+    /// <summary>音量小弹窗（?volume=1），任务栏右端上方。</summary>
+    public class VolumePopupForm : WebViewForm
+    {
+        public VolumePopupForm(AppContext ctx) : base(ctx, Urls.Popup(ctx, "volume"))
+        {
+            var b = Screen.PrimaryScreen.Bounds;
+            var scale = DpiScale();
+            var w = (int)Math.Round(240 * scale);
+            var h = (int)Math.Round(170 * scale);
+            Bounds = new Rectangle(b.Right - w - (int)(12 * scale),
+                b.Bottom - ctx.BarPhysicalHeight() - h - (int)(4 * scale), w, h);
+        }
+    }
+
+    /// <summary>页面菜单弹窗（?menu=1），任务栏左端上方。</summary>
+    public class MenuPopupForm : WebViewForm
+    {
+        public MenuPopupForm(AppContext ctx) : base(ctx, Urls.Popup(ctx, "menu"))
+        {
+            var b = Screen.PrimaryScreen.Bounds;
+            var scale = DpiScale();
+            var w = (int)Math.Round(380 * scale);
+            var h = (int)Math.Round(620 * scale);
+            Bounds = new Rectangle(b.Left + (int)(6 * scale),
+                b.Bottom - ctx.BarPhysicalHeight() - h - (int)(4 * scale), w, h);
+        }
+    }
+
+    /// <summary>弹窗地址：在应用 URL 的 query 前面加 flag（volume/menu/pad 由页面自行识别）。</summary>
+    public static class Urls
+    {
+        public static string Popup(AppContext ctx, string flag)
+        {
+            var query = new Uri(ctx.Config.Url).Query; // 形如 "?shell=taskbar"
+            var originAndPath = ctx.Config.Url.Substring(0, ctx.Config.Url.Length - query.Length);
+            return originAndPath + "?" + flag + "=1&" + query.Substring(1);
+        }
+    }
+}
