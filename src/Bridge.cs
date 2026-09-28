@@ -82,6 +82,8 @@ namespace TaskbarHost
                     return new { success = false, message = "虚拟触摸板还没迁移到 C# 宿主", open = false };
                 case "sendVirtualTouchpad":
                     return new { success = false, message = "虚拟触摸板还没迁移到 C# 宿主" };
+                case "taskbarAlert": return await ShowTaskbarDialog(Str(args, 0), confirm: false);
+                case "taskbarConfirm": return await ShowTaskbarDialog(Str(args, 0), confirm: true);
                 case "quitDesktopApp":
                     BeginOnUi(_ctx.Bar, _ctx.Quit);
                     return new { success = true, message = "" };
@@ -432,6 +434,29 @@ namespace TaskbarHost
                 catch { /* 换下一个解释器 */ }
             }
             return "找不到可用的 Python 解释器";
+        }
+
+        /// <summary>原生小弹窗（替代 window.confirm——WebView2 的脚本对话框会被全屏窗口挡住）。
+        /// 在 UI 线程 ShowDialog，用户点按钮后把选择回给页面。</summary>
+        Task<object> ShowTaskbarDialog(string message, bool confirm)
+        {
+            var tcs = new System.Threading.Tasks.TaskCompletionSource<object>(
+                System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);
+            BeginOnUi(_ctx.Bar, () =>
+            {
+                try
+                {
+                    using var form = new TaskbarDialogForm(message, confirm, _ctx.BarPhysicalHeight());
+                    var dr = form.ShowDialog();
+                    tcs.TrySetResult(new { success = true, ok = dr == DialogResult.OK, message = "" });
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("弹窗失败", ex);
+                    tcs.TrySetResult(new { success = false, ok = false, message = ex.Message });
+                }
+            });
+            return tcs.Task;
         }
 
         // ---------- 触摸键盘 ----------

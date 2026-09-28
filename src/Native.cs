@@ -14,6 +14,12 @@ namespace TaskbarHost
 
         public static readonly uint CurrentPid = GetCurrentProcessId();
 
+        /// <summary>UI 缩放系数（96dpi=1）；弹窗、按钮等逻辑像素换算用。</summary>
+        public static float UiScale()
+        {
+            using (var g = System.Drawing.Graphics.FromHwnd(IntPtr.Zero)) return g.DpiX / 96f;
+        }
+
         [DllImport("user32.dll")]
         static extern bool SetProcessDpiAwarenessContext(IntPtr value);
 

@@ -51,6 +51,8 @@ namespace TaskbarHost
     openTaskManager: () => call('openTaskManager'),
     quitDesktopApp: () => call('quitDesktopApp'),
     showDesktopSubtitle: (t) => call('showDesktopSubtitle', t),
+    taskbarAlert: (t) => call('taskbarAlert', t),
+    taskbarConfirm: (t) => call('taskbarConfirm', t),
     toggleTouchKeyboard: () => call('toggleTouchKeyboard'),
     toggleVirtualTouchpad: () => call('toggleVirtualTouchpad'),
     sendVirtualTouchpad: (i) => call('sendVirtualTouchpad', i),

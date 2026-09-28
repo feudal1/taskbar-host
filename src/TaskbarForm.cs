@@ -93,7 +93,12 @@ namespace TaskbarHost
             _retry.Start();
         }
 
-        protected virtual void OnWebMessage(object sender, CoreWebView2WebMessageReceivedEventArgs e) { }
+        protected virtual void OnWebMessage(object sender, CoreWebView2WebMessageReceivedEventArgs e)
+        {
+            // 所有承载 shim 页面的窗体（主栏/菜单/音量弹窗）都走同一桥接，
+            // 否则弹窗页里的按钮调用会被静默丢弃（表现为点了没反应）。
+            Shim.Handle(this, Ctx.Bridge, e.WebMessageAsJson);
+        }
 
         /// <summary>给页面回包：{id, result} 或 {id, error}。</summary>
         public void PostReply(long id, object result, string error = null)
@@ -128,11 +133,6 @@ namespace TaskbarHost
             Bounds = new Rectangle(b.X, b.Bottom - ctx.BarPhysicalHeight(), b.Width, ctx.BarPhysicalHeight());
         }
 
-        protected override void OnWebMessage(object sender, CoreWebView2WebMessageReceivedEventArgs e)
-        {
-            Shim.Handle(this, Ctx.Bridge, e.WebMessageAsJson);
-        }
-
         /// <summary>主任务栏关不掉（Alt-F4 当隐藏），只能从托盘/退出按钮走 Quit。</summary>
         protected override void WndProc(ref Message m)
         {
@@ -142,17 +142,17 @@ namespace TaskbarHost
         }
     }
 
-    /// <summary>音量小弹窗（?volume=1），任务栏右端上方。</summary>
+    /// <summary>音量小弹窗（?volume=1），屏幕居中（右下角被挡住看不见）。
+    /// 尺寸沿用 Electron 版（320x480），页面 CSS 的竖滑条按此设计。</summary>
     public class VolumePopupForm : WebViewForm
     {
         public VolumePopupForm(AppContext ctx) : base(ctx, Urls.Popup(ctx, "volume"))
         {
             var b = Screen.PrimaryScreen.Bounds;
             var scale = DpiScale();
-            var w = (int)Math.Round(240 * scale);
-            var h = (int)Math.Round(170 * scale);
-            Bounds = new Rectangle(b.Right - w - (int)(12 * scale),
-                b.Bottom - ctx.BarPhysicalHeight() - h - (int)(4 * scale), w, h);
+            var w = (int)Math.Round(320 * scale);
+            var h = (int)Math.Round(480 * scale);
+            Bounds = new Rectangle((b.Width - w) / 2, (b.Height - h) / 2, w, h);
         }
     }
 
