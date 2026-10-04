@@ -23,7 +23,10 @@ namespace TaskbarHost
         }
     }
 
-    /// <summary>应用生命周期：助手进程、原生任务栏接管、主任务栏窗体、托盘。</summary>
+    /// <summary>
+    /// 应用生命周期：后台留着，启动时用系统默认浏览器打开一次配置主页。
+    /// 不再创建任务栏 WebView、托盘，也不接管或隐藏 Windows 原生任务栏。
+    /// </summary>
     public class AppContext : ApplicationContext
     {
         public static AppContext Current { get; private set; }
@@ -33,56 +36,28 @@ namespace TaskbarHost
         public Bridge Bridge { get; private set; }
         public TaskbarForm Bar { get; private set; }
 
-        private NativeTaskbar _nativeTaskbar;
-        private TrayIconController _tray;
-        private System.Threading.Timer _foregroundWatch;
-        private System.Threading.Timer _rehideTimer;
-        private System.Threading.Timer _keepVisibleTimer;
         public volatile string LastExternalForegroundHwnd = "";
         public volatile bool SuppressForegroundTracking;
+        int _quitting;
 
         public AppContext(string[] args)
         {
             Current = this;
             Config = Config.Load();
             Log.Info("TaskbarHost 启动 url=" + Config.Url);
-
-            WindowHelper = new HelperProcess(HelperPaths.WindowHelperScript);
-            TaskbarHelper = new HelperProcess(HelperPaths.TaskbarHelperScript);
-            _nativeTaskbar = new NativeTaskbar(TaskbarHelper);
             Bridge = new Bridge(this);
-
-            _foregroundWatch = new System.Threading.Timer(_ => WatchForeground(), null, 400, 400);
-            _rehideTimer = new System.Threading.Timer(_ => _nativeTaskbar.RehideIfNeeded(), null, 5000, 5000);
-            _keepVisibleTimer = new System.Threading.Timer(_ => Bar?.KeepVisible(), null, 5000, 5000);
-
-            Bar = new TaskbarForm(this);
-            Bar.Show();
-            _tray = new TrayIconController(this);
-            _nativeTaskbar.TakeOver();
+            try { Microsoft.Win32.SystemEvents.SessionEnding += (s, e) => Quit(); }
+            catch (Exception ex) { Log.Warn("无法订阅会话结束", ex); }
+            OpenConfiguredHomepage();
         }
 
-        /// <summary>记录用户正在用的外部前台窗口（与 Electron 端同一协议，400ms 轮询）。</summary>
-        private void WatchForeground()
+        /// <summary>启动时打开一次配置里的主页（原样，不改 query），走系统默认浏览器。</summary>
+        void OpenConfiguredHomepage()
         {
-            if (SuppressForegroundTracking) return;
-            _ = WatchForegroundAsync();
-        }
-
-        private async System.Threading.Tasks.Task WatchForegroundAsync()
-        {
-            try
-            {
-                var line = await WindowHelper.SendLineAsync("fg");
-                var m = Native.ParseForegroundLine(line);
-                if (m == null) return;
-                if (m.Value.pid == Native.CurrentPid) return;
-                LastExternalForegroundHwnd = m.Value.hwnd;
-            }
-            catch
-            {
-                // 下一次轮询再记
-            }
+            if (!TaskbarHost.Bridge.TryShellOpen(Config.Url, out var error))
+                Log.Warn("打开主页失败: " + error);
+            else
+                Log.Info("已用默认浏览器打开主页");
         }
 
         /// <summary>任务栏条高的物理像素（配置 40 是逻辑像素）。</summary>
@@ -92,17 +67,15 @@ namespace TaskbarHost
                 return Math.Max(1, (int)Math.Round(Config.BarHeight * g.DpiX / 96f));
         }
 
-        /// <summary>退出：恢复原生任务栏与工作区，停掉助手，结束程序。</summary>
-        public void Quit()        {
-            try
-            {
-                _tray?.Dispose();
-                Bar?.Hide();
-                _nativeTaskbar.Restore();
-            }
-            catch (Exception ex) { Log.Warn("恢复任务栏失败", ex); }
-            try { WindowHelper.Dispose(); TaskbarHelper.Dispose(); } catch { }
-            Application.Exit();
+        /// <summary>
+        /// 退出。不隐藏任务栏窗体（本来就没显示），也不恢复系统任务栏（启动时没有改过它）。
+        /// </summary>
+        public void Quit()
+        {
+            if (Interlocked.Exchange(ref _quitting, 1) == 1) return;
+            try { WindowHelper?.Dispose(); TaskbarHelper?.Dispose(); }
+            catch (Exception ex) { Log.Warn("退出清理失败", ex); }
+            try { Application.Exit(); } catch { }
             Environment.Exit(0);
         }
     }

@@ -5,7 +5,7 @@ using System.Windows.Forms;
 
 namespace TaskbarHost
 {
-    /// <summary>系统托盘图标：打开工作台、显隐任务栏、退出并恢复原生任务栏。</summary>
+    /// <summary>系统托盘图标（当前启动路径不再创建）。打开工作台走默认浏览器，退出不恢复系统任务栏。</summary>
     public class TrayIconController : IDisposable
     {
         readonly AppContext _ctx;
@@ -24,7 +24,7 @@ namespace TaskbarHost
             menu.Items.Add("打开工作台", null, (s, e) => OpenApp());
             menu.Items.Add("显示/隐藏任务栏", null, (s, e) => ToggleBar());
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("退出并恢复任务栏", null, (s, e) => ctx.Quit());
+            menu.Items.Add("退出", null, (s, e) => ctx.Quit());
             _icon.ContextMenuStrip = menu;
             _icon.DoubleClick += (s, e) => OpenApp();
         }
@@ -44,13 +44,8 @@ namespace TaskbarHost
 
         void OpenApp()
         {
-            ProcessStart(_ctx.Config.Url);
-        }
-
-        static void ProcessStart(string url)
-        {
-            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); }
-            catch (Exception ex) { Log.Warn("打开工作台失败", ex); }
+            if (!Bridge.TryShellOpen(_ctx.Config.Url, out var error))
+                Log.Warn("打开工作台失败: " + error);
         }
 
         void ToggleBar()

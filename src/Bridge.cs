@@ -45,7 +45,8 @@ namespace TaskbarHost
 
         static void BeginOnUi(Control target, Action action)
         {
-            if (target.IsDisposed) return;
+            // 任务栏窗体不再创建时，依赖它的弹窗调用直接跳过，避免空引用。
+            if (target == null || target.IsDisposed) return;
             try { target.BeginInvoke(action); }
             catch (ObjectDisposedException) { }
         }
@@ -85,7 +86,8 @@ namespace TaskbarHost
                 case "taskbarAlert": return await ShowTaskbarDialog(Str(args, 0), confirm: false);
                 case "taskbarConfirm": return await ShowTaskbarDialog(Str(args, 0), confirm: true);
                 case "quitDesktopApp":
-                    BeginOnUi(_ctx.Bar, _ctx.Quit);
+                    // 退出不依赖任务栏窗体或托盘；Quit 本身也不会恢复系统任务栏。
+                    _ctx.Quit();
                     return new { success = true, message = "" };
                 default:
                     throw new Exception("未知方法: " + method);
@@ -371,17 +373,31 @@ namespace TaskbarHost
             return ShellOpen(url);
         }
 
-        static object ShellOpen(string target)
+        /// <summary>用系统默认处理方式打开目标。http/https 会交给默认浏览器，不进 WebView。</summary>
+        public static object ShellOpen(string target)
         {
+            if (!TryShellOpen(target, out var error))
+                return new { success = false, message = error };
+            return new { success = true, message = "" };
+        }
+
+        public static bool TryShellOpen(string target, out string error)
+        {
+            error = "";
             try
             {
-                if (string.IsNullOrWhiteSpace(target)) return new { success = false, message = "目标为空" };
+                if (string.IsNullOrWhiteSpace(target))
+                {
+                    error = "目标为空";
+                    return false;
+                }
                 Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
-                return new { success = true, message = "" };
+                return true;
             }
             catch (Exception ex)
             {
-                return new { success = false, message = ex.Message };
+                error = ex.Message;
+                return false;
             }
         }
 
@@ -440,6 +456,8 @@ namespace TaskbarHost
         /// 在 UI 线程 ShowDialog，用户点按钮后把选择回给页面。</summary>
         Task<object> ShowTaskbarDialog(string message, bool confirm)
         {
+            if (_ctx.Bar == null || _ctx.Bar.IsDisposed)
+                return Task.FromResult<object>(new { success = false, ok = false, message = "没有任务栏窗体" });
             var tcs = new System.Threading.Tasks.TaskCompletionSource<object>(
                 System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);
             BeginOnUi(_ctx.Bar, () =>
