@@ -39,6 +39,7 @@ namespace TaskbarHost
     removeTaskbarShortcut: (p) => call('removeTaskbarShortcut', p),
     listOpenWindows: () => call('listOpenWindows'),
     toggleOpenWindow: (h) => call('toggleOpenWindow', h),
+    closeOpenWindow: (h) => call('closeOpenWindow', h),
     listTrayIcons: () => call('listTrayIcons'),
     clickTrayIcon: (id) => call('clickTrayIcon', id),
     getTaskbarBattery: () => call('getTaskbarBattery'),

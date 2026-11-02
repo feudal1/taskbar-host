@@ -245,6 +245,13 @@ public static class WinAct {
   public static void Minimize(long hwnd) {
     MinimizeHwnd(new IntPtr(hwnd));
   }
+  public static string Close(long hwnd) {
+    IntPtr h = new IntPtr(hwnd);
+    if (!IsWindow(h)) return "err no window";
+    Unpark(h);
+    if (!PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero)) return "err post";
+    return "ok";
+  }
   public static void Activate(long hwnd) {
     IntPtr h = new IntPtr(hwnd);
     if (!IsWindow(h)) return;
@@ -573,6 +580,7 @@ while ($true) {
     elseif ($line.StartsWith('list ')) { [Console]::Out.WriteLine([WinAct]::List($line.Substring(5))) }
     elseif ($line.StartsWith('min ')) { [WinAct]::Minimize([int64]$line.Substring(4)); [Console]::Out.WriteLine('ok') }
     elseif ($line.StartsWith('act ')) { [WinAct]::Activate([int64]$line.Substring(4)); [Console]::Out.WriteLine('ok') }
+    elseif ($line.StartsWith('close ')) { [Console]::Out.WriteLine([WinAct]::Close([int64]$line.Substring(6))) }
     else { [Console]::Out.WriteLine('err unknown') }
   } catch { [Console]::Out.WriteLine('err ' + $_.Exception.Message) }
   [Console]::Out.Flush()

@@ -67,6 +67,7 @@ namespace TaskbarHost
                 case "removeTaskbarShortcut": return RemoveTaskbarShortcut(Str(args, 0));
                 case "listOpenWindows": return await ListOpenWindows();
                 case "toggleOpenWindow": return await ToggleOpenWindow(Str(args, 0));
+                case "closeOpenWindow": return await CloseOpenWindow(Str(args, 0));
                 case "listTrayIcons": return await ListTrayIcons();
                 case "clickTrayIcon": return await ClickTrayIcon(Str(args, 0));
                 case "getTaskbarBattery": return await GetBattery();
@@ -276,6 +277,17 @@ namespace TaskbarHost
                 return new { success = true, message = "" };
             }
             finally { _ctx.SuppressForegroundTracking = false; }
+        }
+
+        /// <summary>右键关闭窗口：发 WM_CLOSE，程序走正常退出流程（可能弹保存确认）。</summary>
+        async Task<object> CloseOpenWindow(string hwnd)
+        {
+            if (string.IsNullOrEmpty(hwnd) || !hwnd.All(char.IsDigit))
+                return new { success = false, message = "窗口无效" };
+            var reply = await _ctx.WindowHelper.SendLineAsync("close " + hwnd);
+            if (reply != "ok")
+                return new { success = false, message = reply == "err no window" ? "窗口已关闭" : string.IsNullOrEmpty(reply) ? "关闭窗口失败" : reply };
+            return new { success = true, message = "" };
         }
 
         // ---------- 托盘图标 ----------

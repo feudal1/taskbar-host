@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "..", "my_typescript");
+const root = join(dirname(fileURLToPath(import.meta.url)), "..", "ts-assistant");
 const mainTs = readFileSync(join(root, "electron", "main.ts"), "utf8");
 const lines = mainTs.split(/\r?\n/);
 
