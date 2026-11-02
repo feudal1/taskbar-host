@@ -42,6 +42,7 @@ namespace TaskbarHost
         System.Threading.Timer _foregroundWatch;
         System.Threading.Timer _rehideTimer;
         System.Threading.Timer _keepVisibleTimer;
+        System.Threading.Timer _relayoutDebounce; // 显示变化事件去抖：连着来一串只摆一次
         public volatile string LastExternalForegroundHwnd = "";
         public volatile bool SuppressForegroundTracking;
         int _quitting;
@@ -66,7 +67,14 @@ namespace TaskbarHost
             TaskbarHelper = new HelperProcess(HelperPaths.TaskbarHelperScript);
             _nativeTaskbar = new NativeTaskbar(TaskbarHelper);
             _foregroundWatch = new System.Threading.Timer(_ => WatchForeground(), null, 400, 400);
-            _keepVisibleTimer = new System.Threading.Timer(_ => Bar?.KeepVisible(), null, 5000, 5000);
+            // 5 秒：Win+D 后补显示 + 巡检位置（漏掉显示变化事件也能在 5 秒内归位）
+            _keepVisibleTimer = new System.Threading.Timer(_ =>
+            {
+                Bar?.KeepVisible();
+                OnUi(() => Relayout(displayChanged: false));
+            }, null, 5000, 5000);
+            _relayoutDebounce = new System.Threading.Timer(_ => OnUi(() => Relayout(displayChanged: true)),
+                                                            null, Timeout.Infinite, Timeout.Infinite);
 
             Bar = new TaskbarForm(this);
             Bar.Show();
@@ -76,6 +84,42 @@ namespace TaskbarHost
                 _nativeTaskbar.TakeOver();
                 _rehideTimer = new System.Threading.Timer(_ => _nativeTaskbar.RehideIfNeeded(), null, 5000, 5000);
             }
+            // 远程桌面换分辨率/重连/解锁：条和工作区都按当前屏幕重摆（否则条停在旧分辨率的位置）
+            try
+            {
+                Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (s, e) => ScheduleRelayout("显示设置变化");
+                Microsoft.Win32.SystemEvents.SessionSwitch += (s, e) =>
+                {
+                    if (e.Reason == Microsoft.Win32.SessionSwitchReason.RemoteConnect
+                        || e.Reason == Microsoft.Win32.SessionSwitchReason.ConsoleConnect
+                        || e.Reason == Microsoft.Win32.SessionSwitchReason.SessionUnlock)
+                        ScheduleRelayout("会话 " + e.Reason);
+                };
+            }
+            catch (Exception ex) { Log.Warn("无法订阅显示变化", ex); }
+        }
+
+        void ScheduleRelayout(string reason)
+        {
+            Log.Info("显示变化: " + reason + " → " + Native.PrimaryScreenBounds().Size);
+            _relayoutDebounce?.Change(800, Timeout.Infinite);
+        }
+
+        /// <summary>条窗体线程上执行（timer/SystemEvents 线程来的调用）；退出中或窗体没了就跳过。</summary>
+        void OnUi(Action action)
+        {
+            var bar = Bar;
+            if (bar == null || bar.IsDisposed || !bar.IsHandleCreated || Volatile.Read(ref _quitting) == 1) return;
+            try { bar.BeginInvoke(action); }
+            catch (InvalidOperationException) { } // 含 ObjectDisposedException：窗体正在销毁
+        }
+
+        /// <summary>按当前主屏重摆条；显示变化（或条刚被挪回来）时接管着原生任务栏就补藏 + 重设工作区。UI 线程。</summary>
+        void Relayout(bool displayChanged)
+        {
+            if (Bar == null || Bar.IsDisposed) return;
+            var moved = Bar.Relayout();
+            if ((displayChanged || moved) && Config.TakeOverSystemTaskbar) _nativeTaskbar?.RetakeOver();
         }
 
         /// <summary>launcher 模式：打开一次配置里的主页（原样，不改 query），走系统默认浏览器。</summary>
@@ -127,6 +171,7 @@ namespace TaskbarHost
             try
             {
                 _foregroundWatch?.Dispose(); _rehideTimer?.Dispose(); _keepVisibleTimer?.Dispose();
+                _relayoutDebounce?.Dispose();
                 _tray?.Dispose();
                 Bar?.Hide();
                 if (Config.TakeOverSystemTaskbar) _nativeTaskbar?.RestoreAsync()?.Wait(20000);

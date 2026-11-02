@@ -9,5 +9,9 @@
   - `takeOverSystemTaskbar`：`true`（默认）隐藏 Windows 原生任务栏并缩工作区，退出（托盘「退出」/条上「退出」）恢复；`false` 只显示我们的条，底部会和系统任务栏重叠。
 - 开机：由 ts-assistant `start-on-boot.ps1` 的 `Start-TaskbarHost` 在 5173 就绪后拉起（exe 不存在 → 记 boot-status.log 跳过；已在跑 → 跳过）。单实例靠 `Program.cs` 的 Mutex。
 - 日志 `%APPDATA%\work-project-flow\taskbar-host.log`（启动模式、助手进程、接管工作区）。
-- 条上「AI看摄像头」倒计时是 ts-assistant 页面的事（`IdleCamBadge`，读 chat-proxy `/api/game-buddy/idle-cam`），本仓库不参与。
-- 截图自检坑：非 DPI 感知进程里 `CopyFromScreen` 抓的是物理屏左上角一块（本机 2560×1440 → 只抓到 1707×960），看不到底部的条；要先 `SetProcessDPIAware()`。
+- 条上「AI陪玩 开/关」+「AI看摄像头」倒计时是 ts-assistant 页面的事（`GameBuddyBadges`，读 chat-proxy `/api/game-buddy/idle-cam`），本仓库不参与。
+- 截图自检坑：非 DPI 感知进程里 `CopyFromScreen` 抓的是物理屏左上角一块（本机 2560×1440 → 只抓到 1707×960），看不到底部的条；要先 `SetProcessDPIAware()`。远程桌面**断开**时截屏直接失败（句柄无效），`query session` 看状态。
+- 远程桌面换分辨率（用户从不同设备远控，2560×1440 / 1920×1080 / 断开时虚拟屏 3096×2064@250% 来回变）：
+  `SystemEvents.DisplaySettingsChanged` / `SessionSwitch`(RemoteConnect/ConsoleConnect/Unlock) → 800ms 去抖 → `TaskbarForm.Relayout()` 按当前主屏重摆 + `NativeTaskbar.RetakeOver()` 补藏原生任务栏；另有 5s 巡检（`_keepVisibleTimer`）条不在应在的位置就拉回。屏幕尺寸用 `Native.PrimaryScreenBounds()`（GetSystemMetrics），别用 `Screen.PrimaryScreen`（有缓存）。
+- 工作区：助手 `setworkarea`（SPIF_SENDCHANGE）回 ok 但会被原生任务栏 appbar 的 48 保留区立刻盖回，实际工作区 = 原生默认（最大化窗口离底 48，我们 40 高的条放得下）。**别加工作区自愈巡检**——争不过系统，只会每轮刷日志（2026-11-02 试过已删）。
+- 退出恢复工作区：接管时记原生工作区相对屏幕四边的缩进，退出时套到**当前**屏幕（换过分辨率也对）；启动时标记文件 `native-taskbar-hidden.txt` 还在 = 上一个实例没恢复就被杀，存底不可信，底边按 Win11 默认 48。改代码要重新 build 时先停掉在跑的实例（DLL 被锁），可先用临时 `-out` 跑一遍 csc 确认能编译再停。

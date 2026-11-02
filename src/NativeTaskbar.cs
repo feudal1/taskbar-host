@@ -12,12 +12,19 @@ namespace TaskbarHost
     /// 原生 Windows 任务栏的接管与恢复，命令与 Electron 端一致：
     /// getworkarea 存底 → hide → setworkarea(主屏物理区域减去任务栏条高) → hidedwm，
     /// 5 秒补 hide（Win+D 会把原生任务栏请回来），退出时 setworkarea 回存 + show。
+    /// 远程桌面换分辨率：RetakeOver 按当前屏幕补藏 + 重设工作区；退出回存用接管时的四边缩进套到当前屏幕。
     /// </summary>
     public class NativeTaskbar
     {
+        /// <summary>Win11 原生任务栏高（逻辑像素）；接管前工作区不可信时（上次没恢复就被杀）按它恢复。</summary>
+        const int NativeBarHeight = 48;
+
         readonly HelperProcess _helper;
         (int l, int t, int r, int b)? _savedWorkArea;
+        (int l, int t, int r, int b)? _savedInsets; // 原生工作区相对屏幕四边的缩进（助手虚拟坐标）
         string _lastAppliedKey = "";
+        volatile bool _active; // 接管成功后 true，恢复时 false
+        DateTime _lastRetakeAt = DateTime.MinValue; // 显示变化触发的重设（5 秒节流）
 
         public NativeTaskbar(HelperProcess helper) { _helper = helper; }
 
@@ -33,16 +40,43 @@ namespace TaskbarHost
         {
             try
             {
+                // 标记还在 = 上一个实例没恢复就退了（被杀/崩溃），此刻的工作区是它设的，不能当原生值存底
+                var staleMark = File.Exists(HelperPaths.NativeTaskbarHiddenMark);
                 var saved = await _helper.SendLineAsync("getworkarea");
                 _savedWorkArea = ParseRect(saved);
+                _savedInsets = WorkAreaInsets(_savedWorkArea, staleMark);
                 await _helper.SendLineAsync("hide");
                 await ApplyCustomWorkArea();
                 _ = _helper.SendLineAsync("hidedwm");
                 File.WriteAllText(HelperPaths.NativeTaskbarHiddenMark,
                     DateTimeOffset.Now.ToUnixTimeSeconds().ToString(), Encoding.ASCII);
-                Log.Info($"原生任务栏已接管 workArea={_lastAppliedKey}");
+                _active = true;
+                Log.Info($"原生任务栏已接管 workArea={_lastAppliedKey} 原生缩进={InsetsKey(_savedInsets)}"
+                         + (staleMark ? "（上次没恢复，按默认条高）" : ""));
             }
             catch (Exception ex) { Log.Warn("接管原生任务栏失败", ex); }
+        }
+
+        /// <summary>屏幕变了（远程桌面换分辨率/重连）：按当前屏幕重设工作区，原生任务栏被系统请回来就补藏。
+        /// 5 秒节流；fire-and-forget。</summary>
+        public void RetakeOver()
+        {
+            if (!_active) return;
+            var now = DateTime.UtcNow;
+            if ((now - _lastRetakeAt).TotalSeconds < 5) return;
+            _lastRetakeAt = now;
+            _ = RetakeOverAsync();
+        }
+
+        async Task RetakeOverAsync()
+        {
+            try
+            {
+                await _helper.SendLineAsync("hide").ConfigureAwait(false);
+                await ApplyCustomWorkArea(force: true).ConfigureAwait(false);
+                Log.Info($"显示变化后工作区已重设 workArea={_lastAppliedKey}");
+            }
+            catch (Exception ex) { Log.Warn("重设工作区失败", ex); }
         }
 
         public void RehideIfNeeded()
@@ -60,7 +94,7 @@ namespace TaskbarHost
         (int l, int t, int r, int b)? CustomWorkArea()
         {
             var scale = DpiScale();
-            var phys = Screen.PrimaryScreen.Bounds;
+            var phys = Native.PrimaryScreenBounds();
             if (scale <= 0) return null;
             var l = (int)Math.Round(phys.X / scale);
             var t = (int)Math.Round(phys.Y / scale);
@@ -75,15 +109,47 @@ namespace TaskbarHost
             using (var g = Graphics.FromHwnd(IntPtr.Zero)) return g.DpiX / 96f;
         }
 
-        async Task ApplyCustomWorkArea()
+        async Task ApplyCustomWorkArea(bool force = false)
         {
             var rect = CustomWorkArea();
             if (rect == null) return;
             var key = $"{rect.Value.l} {rect.Value.t} {rect.Value.r} {rect.Value.b}";
-            if (key == _lastAppliedKey) return;
+            if (!force && key == _lastAppliedKey) return;
             var line = await _helper.SendLineAsync($"setworkarea {key}");
             if (line != "ok") throw new Exception(string.IsNullOrEmpty(line) ? "setworkarea 无响应" : line);
             _lastAppliedKey = key;
+        }
+
+        /// <summary>原生工作区相对屏幕四边的缩进（助手虚拟坐标）。存底不可信（上次没恢复）或底边贴屏幕
+        /// （原生任务栏本来就藏着）时，底边按 Win11 默认条高。</summary>
+        static (int l, int t, int r, int b)? WorkAreaInsets((int l, int t, int r, int b)? saved, bool distrust)
+        {
+            var scale = DpiScale();
+            if (scale <= 0) return null;
+            var phys = Native.PrimaryScreenBounds();
+            int sl = (int)Math.Round(phys.Left / scale), st = (int)Math.Round(phys.Top / scale);
+            int sr = (int)Math.Round(phys.Right / scale), sb = (int)Math.Round(phys.Bottom / scale);
+            if (saved == null || distrust) return (0, 0, 0, NativeBarHeight);
+            var w = saved.Value;
+            int l = w.l - sl, t = w.t - st, r = sr - w.r, b = sb - w.b;
+            if (b <= 0) b = NativeBarHeight;
+            return (l, t, r, b);
+        }
+
+        static string InsetsKey((int l, int t, int r, int b)? insets) =>
+            insets == null ? "none" : $"{insets.Value.l} {insets.Value.t} {insets.Value.r} {insets.Value.b}";
+
+        /// <summary>接管时记下的原生工作区缩进套到当前屏幕（远程桌面换分辨率后按比例回原状，而不是回到旧分辨率的全屏值）。</summary>
+        (int l, int t, int r, int b)? RestoreWorkAreaForCurrentScreen()
+        {
+            if (_savedInsets == null) return _savedWorkArea;
+            var scale = DpiScale();
+            var phys = Native.PrimaryScreenBounds();
+            if (scale <= 0) return _savedWorkArea;
+            int sl = (int)Math.Round(phys.Left / scale), st = (int)Math.Round(phys.Top / scale);
+            int sr = (int)Math.Round(phys.Right / scale), sb = (int)Math.Round(phys.Bottom / scale);
+            var i = _savedInsets.Value;
+            return (sl + i.l, st + i.t, sr - i.r, sb - i.b);
         }
 
         static (int l, int t, int r, int b)? ParseRect(string line)
@@ -101,14 +167,15 @@ namespace TaskbarHost
         /// 所有 await 不回 UI 线程（Quit 里会阻塞等它完成）。</summary>
         public async Task RestoreAsync()
         {
-            var saved = _savedWorkArea;
+            _active = false; // 恢复期间别让巡检再把工作区设回自定义值
+            var saved = RestoreWorkAreaForCurrentScreen();
             try
             {
                 if (saved != null)
                 {
                     var w = saved.Value;
                     var line = await _helper.SendLineAsync($"setworkarea {w.l} {w.t} {w.r} {w.b}", 3000).ConfigureAwait(false);
-                    Log.Info("恢复工作区: " + line);
+                    Log.Info($"恢复工作区 {w.l} {w.t} {w.r} {w.b}: " + line);
                 }
                 var show = await _helper.SendLineAsync("show", 3000).ConfigureAwait(false);
                 Log.Info("恢复原生任务栏: " + show);

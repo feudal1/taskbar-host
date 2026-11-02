@@ -35,6 +35,13 @@ namespace TaskbarHost
         [StructLayout(LayoutKind.Sequential)]
         public struct RECT { public int Left, Top, Right, Bottom; }
 
+        [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
+
+        /// <summary>主屏物理像素范围（本进程 Per-Monitor-V2）。直接问系统不走 Screen 缓存：
+        /// 远程桌面换分辨率/重连后立刻是新值。</summary>
+        public static System.Drawing.Rectangle PrimaryScreenBounds() =>
+            new System.Drawing.Rectangle(0, 0, GetSystemMetrics(0), GetSystemMetrics(1));
+
         [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
         [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder cls, int nMax);

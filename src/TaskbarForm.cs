@@ -129,8 +129,25 @@ namespace TaskbarHost
     {
         public TaskbarForm(AppContext ctx) : base(ctx, ctx.Config.Url, retryMs: 3000)
         {
-            var b = Screen.PrimaryScreen.Bounds;
-            Bounds = new Rectangle(b.X, b.Bottom - ctx.BarPhysicalHeight(), b.Width, ctx.BarPhysicalHeight());
+            Bounds = ExpectedBounds();
+        }
+
+        /// <summary>条应在的位置：当前主屏底部整宽，高 = 配置条高（物理像素）。</summary>
+        Rectangle ExpectedBounds()
+        {
+            var b = Native.PrimaryScreenBounds();
+            var h = Ctx.BarPhysicalHeight();
+            return new Rectangle(b.X, b.Bottom - h, b.Width, h);
+        }
+
+        /// <summary>按当前主屏重摆（远程桌面换分辨率/重连后条会停在旧分辨率的位置）。UI 线程调用，返回是否挪了。</summary>
+        public bool Relayout()
+        {
+            var want = ExpectedBounds();
+            if (Bounds == want) return false;
+            Log.Info($"任务栏条归位: {Bounds} → {want}");
+            Bounds = want;
+            return true;
         }
 
         /// <summary>主任务栏关不掉（Alt-F4 当隐藏），只能从托盘/退出按钮走 Quit。</summary>
