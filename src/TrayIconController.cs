@@ -5,7 +5,7 @@ using System.Windows.Forms;
 
 namespace TaskbarHost
 {
-    /// <summary>系统托盘图标（当前启动路径不再创建）。打开工作台走默认浏览器，退出不恢复系统任务栏。</summary>
+    /// <summary>系统托盘图标（bar 模式创建）。打开工作台走默认浏览器；退出由 AppContext.Quit 统一恢复系统任务栏。</summary>
     public class TrayIconController : IDisposable
     {
         readonly AppContext _ctx;

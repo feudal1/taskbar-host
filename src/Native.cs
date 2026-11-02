@@ -98,6 +98,12 @@ namespace TaskbarHost
         public int BarHeight { get; set; } = 40;
         /// <summary>相对 exe 目录；仓库根的 desktop_subtitle.py。</summary>
         public string SubtitleScript { get; set; } = "..\\desktop_subtitle.py";
+        /// <summary>bar = 显示 WebView2 任务栏条（默认）；launcher = 只用默认浏览器开一次主页（10-04 的行为）。</summary>
+        public string Mode { get; set; } = "bar";
+        /// <summary>bar 模式下是否隐藏 Windows 原生任务栏并接管工作区（退出时恢复）。</summary>
+        public bool TakeOverSystemTaskbar { get; set; } = true;
+
+        public bool IsLauncherMode => string.Equals(Mode, "launcher", StringComparison.OrdinalIgnoreCase);
 
         public static Config Load()
         {
@@ -114,6 +120,8 @@ namespace TaskbarHost
                         if (map.ContainsKey("url") && map["url"] is string u && u.Trim().Length > 0) cfg.Url = u.Trim();
                         if (map.ContainsKey("barHeight") && map["barHeight"] is int h && h > 0) cfg.BarHeight = h;
                         if (map.ContainsKey("subtitleScript") && map["subtitleScript"] is string s && s.Trim().Length > 0) cfg.SubtitleScript = s.Trim();
+                        if (map.ContainsKey("mode") && map["mode"] is string m && m.Trim().Length > 0) cfg.Mode = m.Trim();
+                        if (map.ContainsKey("takeOverSystemTaskbar") && map["takeOverSystemTaskbar"] is bool t) cfg.TakeOverSystemTaskbar = t;
                     }
                     return cfg;
                 }

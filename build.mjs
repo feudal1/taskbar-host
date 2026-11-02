@@ -34,6 +34,9 @@ const coreDll = join(ref, "lib", "net462", "Microsoft.Web.WebView2.Core.dll");
 const winformsDll = join(ref, "lib", "net462", "Microsoft.Web.WebView2.WinForms.dll");
 const loaderDll = join(ref, "build", "native", "x64", "WebView2Loader.dll");
 
+// 全新克隆没有 tools/，curl 写不进去（exit 23），先建目录
+mkdirSync(tools, { recursive: true });
+
 if (!existsSync(cscExe)) {
   rmSync(join(tools, "compilers.zip"), { force: true });
   download(

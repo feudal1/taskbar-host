@@ -24,8 +24,9 @@ namespace TaskbarHost
     }
 
     /// <summary>
-    /// 应用生命周期：后台留着，启动时用系统默认浏览器打开一次配置主页。
-    /// 不再创建任务栏 WebView、托盘，也不接管或隐藏 Windows 原生任务栏。
+    /// 应用生命周期。mode=bar（默认，2026-11-02 恢复）：助手进程 + WebView2 任务栏条 + 托盘，
+    /// takeOverSystemTaskbar=true 时接管隐藏 Windows 原生任务栏（退出恢复）。
+    /// mode=launcher：10-04 的行为——后台留着，只用系统默认浏览器开一次主页，不显示条。
     /// </summary>
     public class AppContext : ApplicationContext
     {
@@ -36,6 +37,11 @@ namespace TaskbarHost
         public Bridge Bridge { get; private set; }
         public TaskbarForm Bar { get; private set; }
 
+        NativeTaskbar _nativeTaskbar;
+        TrayIconController _tray;
+        System.Threading.Timer _foregroundWatch;
+        System.Threading.Timer _rehideTimer;
+        System.Threading.Timer _keepVisibleTimer;
         public volatile string LastExternalForegroundHwnd = "";
         public volatile bool SuppressForegroundTracking;
         int _quitting;
@@ -44,20 +50,64 @@ namespace TaskbarHost
         {
             Current = this;
             Config = Config.Load();
-            Log.Info("TaskbarHost 启动 url=" + Config.Url);
+            Log.Info("TaskbarHost 启动 url=" + Config.Url + " mode=" + Config.Mode
+                     + " takeOverSystemTaskbar=" + Config.TakeOverSystemTaskbar);
             Bridge = new Bridge(this);
             try { Microsoft.Win32.SystemEvents.SessionEnding += (s, e) => Quit(); }
             catch (Exception ex) { Log.Warn("无法订阅会话结束", ex); }
-            OpenConfiguredHomepage();
+
+            if (Config.IsLauncherMode)
+            {
+                OpenConfiguredHomepage();
+                return;
+            }
+
+            WindowHelper = new HelperProcess(HelperPaths.WindowHelperScript);
+            TaskbarHelper = new HelperProcess(HelperPaths.TaskbarHelperScript);
+            _nativeTaskbar = new NativeTaskbar(TaskbarHelper);
+            _foregroundWatch = new System.Threading.Timer(_ => WatchForeground(), null, 400, 400);
+            _keepVisibleTimer = new System.Threading.Timer(_ => Bar?.KeepVisible(), null, 5000, 5000);
+
+            Bar = new TaskbarForm(this);
+            Bar.Show();
+            _tray = new TrayIconController(this);
+            if (Config.TakeOverSystemTaskbar)
+            {
+                _nativeTaskbar.TakeOver();
+                _rehideTimer = new System.Threading.Timer(_ => _nativeTaskbar.RehideIfNeeded(), null, 5000, 5000);
+            }
         }
 
-        /// <summary>启动时打开一次配置里的主页（原样，不改 query），走系统默认浏览器。</summary>
+        /// <summary>launcher 模式：打开一次配置里的主页（原样，不改 query），走系统默认浏览器。</summary>
         void OpenConfiguredHomepage()
         {
             if (!TaskbarHost.Bridge.TryShellOpen(Config.Url, out var error))
                 Log.Warn("打开主页失败: " + error);
             else
                 Log.Info("已用默认浏览器打开主页");
+        }
+
+        /// <summary>记录用户正在用的外部前台窗口（与 Electron 端同一协议，400ms 轮询）。</summary>
+        void WatchForeground()
+        {
+            if (SuppressForegroundTracking) return;
+            _ = WatchForegroundAsync();
+        }
+
+        async System.Threading.Tasks.Task WatchForegroundAsync()
+        {
+            try
+            {
+                var line = await WindowHelper.SendLineAsync("fg");
+                var m = Native.ParseForegroundLine(line);
+                if (m == null) return;
+                if (m.Value.pid == Native.CurrentPid) return;
+                LastExternalForegroundHwnd = m.Value.hwnd;
+            }
+            catch
+            {
+                // 下一次轮询再记
+            }
         }
 
         /// <summary>任务栏条高的物理像素（配置 40 是逻辑像素）。</summary>
@@ -67,12 +117,18 @@ namespace TaskbarHost
                 return Math.Max(1, (int)Math.Round(Config.BarHeight * g.DpiX / 96f));
         }
 
-        /// <summary>
-        /// 退出。不隐藏任务栏窗体（本来就没显示），也不恢复系统任务栏（启动时没有改过它）。
-        /// </summary>
+        /// <summary>退出：接管过就恢复原生任务栏与工作区，停掉助手，结束程序。</summary>
         public void Quit()
         {
             if (Interlocked.Exchange(ref _quitting, 1) == 1) return;
+            try
+            {
+                _foregroundWatch?.Dispose(); _rehideTimer?.Dispose(); _keepVisibleTimer?.Dispose();
+                _tray?.Dispose();
+                Bar?.Hide();
+                if (Config.TakeOverSystemTaskbar) _nativeTaskbar?.Restore();
+            }
+            catch (Exception ex) { Log.Warn("恢复任务栏失败", ex); }
             try { WindowHelper?.Dispose(); TaskbarHelper?.Dispose(); }
             catch (Exception ex) { Log.Warn("退出清理失败", ex); }
             try { Application.Exit(); } catch { }
