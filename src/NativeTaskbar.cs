@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Text;
@@ -95,22 +96,66 @@ namespace TaskbarHost
             return (l, t, r, b);
         }
 
-        /// <summary>退出时恢复原生任务栏与工作区（先回存 setworkarea 再 show）。</summary>
-        public async void Restore()
+        /// <summary>退出时恢复原生任务栏与工作区（先回存 setworkarea 再 show）。
+        /// 助手进程不可用时兜底：一次性新起助手进程跑同样的命令，保证退出必定复原。
+        /// 所有 await 不回 UI 线程（Quit 里会阻塞等它完成）。</summary>
+        public async Task RestoreAsync()
         {
+            var saved = _savedWorkArea;
             try
             {
-                if (_savedWorkArea != null)
+                if (saved != null)
                 {
-                    var w = _savedWorkArea.Value;
-                    var line = await _helper.SendLineAsync($"setworkarea {w.l} {w.t} {w.r} {w.b}", 4000);
+                    var w = saved.Value;
+                    var line = await _helper.SendLineAsync($"setworkarea {w.l} {w.t} {w.r} {w.b}", 3000).ConfigureAwait(false);
                     Log.Info("恢复工作区: " + line);
                 }
-                var show = await _helper.SendLineAsync("show", 4000);
+                var show = await _helper.SendLineAsync("show", 3000).ConfigureAwait(false);
                 Log.Info("恢复原生任务栏: " + show);
             }
-            catch (Exception ex) { Log.Warn("恢复原生任务栏失败", ex); }
+            catch (Exception ex)
+            {
+                Log.Warn("助手恢复失败，改用一次性助手兜底", ex);
+                try { OneShotRestore(saved); }
+                catch (Exception ex2) { Log.Warn("一次性助手兜底恢复也失败", ex2); }
+            }
             try { File.Delete(HelperPaths.NativeTaskbarHiddenMark); } catch { }
+        }
+
+        /// <summary>兜底：新起一个 win-taskbar-helper.ps1 进程，灌入 setworkarea+show 后等它跑完（含 Add-Type 编译，约几秒）。</summary>
+        static void OneShotRestore((int l, int t, int r, int b)? saved)
+        {
+            var script = HelperPaths.TaskbarHelperScript;
+            if (!File.Exists(script)) throw new Exception("找不到助手脚本 " + script);
+            var cmd = new StringBuilder();
+            if (saved != null)
+            {
+                var w = saved.Value;
+                cmd.AppendLine($"setworkarea {w.l} {w.t} {w.r} {w.b}");
+            }
+            cmd.Append("show");
+            var psi = new ProcessStartInfo
+            {
+                FileName = "powershell.exe",
+                Arguments = "-NoProfile -ExecutionPolicy Bypass -File \"" + script + "\"",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = new UTF8Encoding(false),
+                StandardErrorEncoding = new UTF8Encoding(false),
+            };
+            using var p = Process.Start(psi);
+            p.StandardInput.Write(cmd.ToString());
+            p.StandardInput.Close();
+            var reply = p.StandardOutput.ReadToEnd().Trim();
+            if (!p.WaitForExit(15000))
+            {
+                try { p.Kill(); } catch { }
+                throw new Exception("一次性助手超时");
+            }
+            Log.Info("一次性助手恢复完成: " + (reply.Length == 0 ? "(无输出)" : reply.Replace("\r", " ").Replace("\n", " ")));
         }
     }
 }

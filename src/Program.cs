@@ -117,7 +117,10 @@ namespace TaskbarHost
                 return Math.Max(1, (int)Math.Round(Config.BarHeight * g.DpiX / 96f));
         }
 
-        /// <summary>退出：接管过就恢复原生任务栏与工作区，停掉助手，结束程序。</summary>
+        /// <summary>退出：接管过就恢复原生任务栏与工作区，停掉助手，结束程序。
+        /// 恢复必须等完成再退（RestoreAsync 的 await 不回 UI 线程，这里阻塞等待不会死锁）：
+        /// 以前 Restore 火后不管、立刻 Dispose 助手 + Exit，恢复 show 命令被掐死，
+        /// 原生任务栏留在隐藏状态（2026-11-02「退出不复原」即此因）。</summary>
         public void Quit()
         {
             if (Interlocked.Exchange(ref _quitting, 1) == 1) return;
@@ -126,7 +129,7 @@ namespace TaskbarHost
                 _foregroundWatch?.Dispose(); _rehideTimer?.Dispose(); _keepVisibleTimer?.Dispose();
                 _tray?.Dispose();
                 Bar?.Hide();
-                if (Config.TakeOverSystemTaskbar) _nativeTaskbar?.Restore();
+                if (Config.TakeOverSystemTaskbar) _nativeTaskbar?.RestoreAsync()?.Wait(20000);
             }
             catch (Exception ex) { Log.Warn("恢复任务栏失败", ex); }
             try { WindowHelper?.Dispose(); TaskbarHelper?.Dispose(); }
