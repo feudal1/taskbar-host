@@ -4,5 +4,6 @@
   "subtitleScript": "..\\desktop_subtitle.py",
   "mode": "bar",
   "takeOverSystemTaskbar": true,
-  "fullscreenToSecondary": true
+  "fullscreenToSecondary": true,
+  "gameProcesses": ["GTA5_Enhanced.exe", "FiveM.exe", "left4dead2.exe", "MonsterHunterWorld.exe"]
 }

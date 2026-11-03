@@ -43,8 +43,8 @@ namespace TaskbarHost
         System.Threading.Timer _rehideTimer;
         System.Threading.Timer _keepVisibleTimer;
         System.Threading.Timer _relayoutDebounce; // 显示变化事件去抖：连着来一串只摆一次
-        System.Threading.Timer _gameWatch;        // 全屏前台轮询：游戏/全屏视频开 → 条挪副屏，退 → 回主屏
-        volatile bool _fullscreenGame;
+        System.Threading.Timer _gameWatch;        // 每秒轮询：游戏进程在跑或前台全屏 → 条挪副屏，都没有 → 回主屏
+        volatile bool _gameMode;
         public volatile string LastExternalForegroundHwnd = "";
         public volatile bool SuppressForegroundTracking;
         int _quitting;
@@ -78,7 +78,7 @@ namespace TaskbarHost
             _relayoutDebounce = new System.Threading.Timer(_ => OnUi(() => Relayout(displayChanged: true)),
                                                             null, Timeout.Infinite, Timeout.Infinite);
             if (Config.FullscreenToSecondary)
-                _gameWatch = new System.Threading.Timer(_ => WatchFullscreenGame(), null, 1000, 1000);
+                _gameWatch = new System.Threading.Timer(_ => WatchGameOrFullscreen(), null, 1000, 1000);
 
             Bar = new TaskbarForm(this);
             Bar.Show();
@@ -109,23 +109,58 @@ namespace TaskbarHost
             _relayoutDebounce?.Change(800, Timeout.Infinite);
         }
 
-        /// <summary>前台窗口全屏铺满主屏（游戏/全屏视频）→ 条挪副屏；退了 → 回主屏。
-        /// 只在状态翻转时动手，1 秒轮询纯 P/Invoke，不过助手进程。</summary>
-        void WatchFullscreenGame()
+        /// <summary>游戏进程在跑（名单命中，窗口化/切出桌面也算）或前台全屏铺满主屏 → 条挪副屏；
+        /// 都没有 → 回主屏。只在状态翻转时动手，1 秒轮询，不过助手进程。</summary>
+        void WatchGameOrFullscreen()
         {
-            bool now = Native.ForegroundFullscreenOnPrimary();
-            if (now == _fullscreenGame) return;
-            _fullscreenGame = now;
-            Log.Info(now ? "前台全屏开启（游戏/全屏视频）→ 条挪副屏" : "前台全屏结束 → 条回主屏");
+            var games = GameProcessesRunning();
+            bool fullscreenNow = games.Count == 0 && Native.ForegroundFullscreenOnPrimary(); // 进程命中就不必再问全屏
+            bool now = games.Count > 0 || fullscreenNow;
+            if (now == _gameMode) return;
+            _gameMode = now;
+            if (now)
+            {
+                var why = games.Count > 0 ? "游戏进程 " + string.Join("/", games) : "前台全屏开启（游戏/全屏视频）";
+                if (games.Count > 0 && fullscreenNow) why += " + 前台全屏";
+                Log.Info(why + " → 条挪副屏");
+            }
+            else
+                Log.Info("游戏退出且前台非全屏 → 条回主屏");
             OnUi(() => Relayout(displayChanged: false));
         }
 
-        /// <summary>条的目标屏：游戏全屏期间优先副屏（没有副屏留在主屏），平时主屏。
+        /// <summary>名单里哪些游戏进程在跑（比较 exe 名，大小写不敏感）。</summary>
+        System.Collections.Generic.List<string> GameProcessesRunning()
+        {
+            var want = new System.Collections.Generic.HashSet<string>();
+            foreach (var n in Config.GameProcesses)
+            {
+                var k = n.Trim().ToLowerInvariant();
+                if (k.Length == 0) continue;
+                if (!k.EndsWith(".exe")) k += ".exe";
+                want.Add(k);
+            }
+            var hit = new System.Collections.Generic.List<string>();
+            if (want.Count == 0) return hit;
+            foreach (var p in System.Diagnostics.Process.GetProcesses())
+            {
+                try
+                {
+                    var exe = p.ProcessName.ToLowerInvariant() + ".exe";
+                    if (want.Contains(exe) && !hit.Contains(exe)) hit.Add(exe);
+                }
+                catch { }
+                p.Dispose();
+            }
+            return hit;
+        }
+
+        /// <summary>条的目标屏：游戏进程在跑或前台全屏期间优先副屏（没有副屏留在主屏），平时主屏。
         /// 实时枚举，副屏中途拔掉下一轮 Relayout 自动回主屏。</summary>
         public System.Drawing.Rectangle BarTargetScreenBounds()
         {
             var screens = Native.ScreenBounds();
-            if (_fullscreenGame)
+            if (_gameMode)
                 foreach (var s in screens)
                     if (!s.Primary) return s.Bounds;
             foreach (var s in screens)

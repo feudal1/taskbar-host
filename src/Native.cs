@@ -187,6 +187,9 @@ namespace TaskbarHost
         public bool TakeOverSystemTaskbar { get; set; } = true;
         /// <summary>前台窗口全屏铺满主屏（游戏/全屏视频）时，条挪到副屏（有副屏才挪）；退出全屏回主屏。</summary>
         public bool FullscreenToSecondary { get; set; } = true;
+        /// <summary>游戏进程名单（exe 名，大小写不敏感，可带 .exe）：任一在跑条就挪副屏（窗口化/切出桌面也算），全退回主屏。空数组 = 只按全屏判断。</summary>
+        public string[] GameProcesses { get; set; } =
+            { "GTA5_Enhanced.exe", "FiveM.exe", "left4dead2.exe", "MonsterHunterWorld.exe" };
 
         public bool IsLauncherMode => string.Equals(Mode, "launcher", StringComparison.OrdinalIgnoreCase);
 
@@ -208,6 +211,13 @@ namespace TaskbarHost
                         if (map.ContainsKey("mode") && map["mode"] is string m && m.Trim().Length > 0) cfg.Mode = m.Trim();
                         if (map.ContainsKey("takeOverSystemTaskbar") && map["takeOverSystemTaskbar"] is bool t) cfg.TakeOverSystemTaskbar = t;
                         if (map.ContainsKey("fullscreenToSecondary") && map["fullscreenToSecondary"] is bool f) cfg.FullscreenToSecondary = f;
+                        if (map.ContainsKey("gameProcesses") && map["gameProcesses"] is System.Collections.ArrayList arr)
+                        {
+                            var names = new System.Collections.Generic.List<string>();
+                            foreach (var a in arr)
+                                if (a is string gs && gs.Trim().Length > 0) names.Add(gs.Trim());
+                            if (names.Count > 0) cfg.GameProcesses = names.ToArray();
+                        }
                     }
                     return cfg;
                 }
