@@ -56,6 +56,7 @@ namespace TaskbarHost
     taskbarAlert: (t) => call('taskbarAlert', t),
     taskbarConfirm: (t) => call('taskbarConfirm', t),
     toggleTouchKeyboard: () => call('toggleTouchKeyboard'),
+    sleepDisplay: () => call('sleepDisplay'),
     toggleVirtualTouchpad: () => call('toggleVirtualTouchpad'),
     sendVirtualTouchpad: (i) => call('sendVirtualTouchpad', i),
     onVirtualTouchpad: (cb) => {

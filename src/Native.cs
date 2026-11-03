@@ -136,6 +136,30 @@ namespace TaskbarHost
             return (pid, parts[1], parts[2]);
         }
 
+        // ---------- 一键熄屏：屏保 + 关显示器 ----------
+
+        const uint WM_SYSCOMMAND = 0x0112;
+        const int SC_SCREENSAVE = 0xF140;
+        const int SC_MONITORPOWER = 0xF170;
+        const int MONITOR_OFF = 2;
+        static readonly IntPtr HWND_BROADCAST = new IntPtr(0xFFFF);
+        const uint SMTO_ABORTIFHUNG = 0x0002;
+
+        [DllImport("user32.dll")]
+        static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
+
+        [DllImport("user32.dll")]
+        static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        /// <summary>一键熄屏：先广播启动屏保（配置了屏保就走屏保，可带锁定），再关掉所有显示器；
+        /// 动鼠标/键盘即恢复。超时/挂起窗口直接放弃（SMTO_ABORTIFHUNG），不卡调用线程。</summary>
+        public static void ScreensaverAndSleepDisplay()
+        {
+            PostMessage(HWND_BROADCAST, WM_SYSCOMMAND, (IntPtr)SC_SCREENSAVE, IntPtr.Zero);
+            SendMessageTimeout(HWND_BROADCAST, WM_SYSCOMMAND, (IntPtr)SC_MONITORPOWER, (IntPtr)MONITOR_OFF,
+                SMTO_ABORTIFHUNG, 2000, out _);
+        }
+
         // ---------- 触摸键盘：ITipInvocation.Toggle ----------
 
         [ComImport, Guid("4ce576fa-83dc-4F88-951c-9d0782b4e376")]

@@ -82,6 +82,7 @@ namespace TaskbarHost
                 case "openTaskManager": return ShellOpen("taskmgr");
                 case "showDesktopSubtitle": return await ShowDesktopSubtitle(Str(args, 0));
                 case "toggleTouchKeyboard": return ToggleTouchKeyboard();
+                case "sleepDisplay": return SleepDisplay();
                 case "toggleVirtualTouchpad":
                     return new { success = false, message = "虚拟触摸板还没迁移到 C# 宿主", open = false };
                 case "sendVirtualTouchpad":
@@ -520,6 +521,22 @@ namespace TaskbarHost
             catch (Exception ex)
             {
                 return new { success = false, message = "唤起虚拟键盘失败: " + ex.Message };
+            }
+        }
+
+        // ---------- 一键熄屏（屏保 + 关显示器） ----------
+
+        static object SleepDisplay()
+        {
+            try
+            {
+                Native.ScreensaverAndSleepDisplay();
+                Log.Info("一键熄屏：屏保 + 关显示器");
+                return new { success = true, message = "" };
+            }
+            catch (Exception ex)
+            {
+                return new { success = false, message = "熄屏失败: " + ex.Message };
             }
         }
     }
