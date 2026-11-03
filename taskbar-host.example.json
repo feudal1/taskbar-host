@@ -3,5 +3,6 @@
   "barHeight": 40,
   "subtitleScript": "..\\desktop_subtitle.py",
   "mode": "bar",
-  "takeOverSystemTaskbar": true
+  "takeOverSystemTaskbar": true,
+  "fullscreenToSecondary": true
 }

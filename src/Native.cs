@@ -42,6 +42,82 @@ namespace TaskbarHost
         public static System.Drawing.Rectangle PrimaryScreenBounds() =>
             new System.Drawing.Rectangle(0, 0, GetSystemMetrics(0), GetSystemMetrics(1));
 
+        // ---------- 多屏枚举（实时，不走 Screen 缓存）与全屏前台判定 ----------
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct MONITORINFO
+        {
+            public int cbSize;
+            public RECT Monitor;
+            public RECT Work;
+            public uint Flags;
+        }
+
+        const uint MONITORINFOF_PRIMARY = 1;
+
+        delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdc, IntPtr rect, IntPtr data);
+
+        [DllImport("user32.dll")]
+        static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr clip, MonitorEnumProc proc, IntPtr data);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO info);
+
+        /// <summary>所有显示器的物理像素范围（实时 EnumDisplayMonitors）+ 是否主屏。
+        /// 副屏出现/消失后立刻是新值，不用 Screen.AllScreens（有缓存）。</summary>
+        public static System.Collections.Generic.List<(System.Drawing.Rectangle Bounds, bool Primary)> ScreenBounds()
+        {
+            var list = new System.Collections.Generic.List<(System.Drawing.Rectangle, bool)>();
+            EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (hMon, hdc, rect, data) =>
+            {
+                var mi = new MONITORINFO();
+                mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+                if (GetMonitorInfo(hMon, ref mi))
+                {
+                    var r = mi.Monitor;
+                    list.Add((System.Drawing.Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom),
+                              (mi.Flags & MONITORINFOF_PRIMARY) != 0));
+                }
+                return true;
+            }, IntPtr.Zero);
+            return list;
+        }
+
+        [DllImport("user32.dll")]
+        static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+
+        [DllImport("user32.dll")]
+        static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+
+        [DllImport("dwmapi.dll")]
+        static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int value, int size);
+
+        const int DWMWA_CLOAKED = 14;
+
+        /// <summary>前台窗口是否全屏铺满主屏（游戏/全屏视频）。壳窗口（桌面/任务栏）、
+        /// 本进程自己的窗体、被 cloaked 的 UWP 窗口都不算；最大化窗口因工作区留了任务栏位，
+        /// 够不着屏幕底边，天然不误判。</summary>
+        public static bool ForegroundFullscreenOnPrimary()
+        {
+            var hwnd = GetForegroundWindow();
+            if (hwnd == IntPtr.Zero) return false;
+            GetWindowThreadProcessId(hwnd, out var pid);
+            if (pid == CurrentPid) return false;
+            var cls = new StringBuilder(64);
+            GetClassName(hwnd, cls, 64);
+            var name = cls.ToString();
+            if (name == "Progman" || name == "WorkerW" || name == "Shell_TrayWnd") return false;
+            if (DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out int cloaked, 4) == 0 && cloaked != 0) return false;
+            if (!GetWindowRect(hwnd, out RECT r)) return false;
+            foreach (var s in ScreenBounds())
+            {
+                if (!s.Primary) continue;
+                var b = s.Bounds;
+                return r.Left <= b.Left && r.Top <= b.Top && r.Right >= b.Right && r.Bottom >= b.Bottom;
+            }
+            return false;
+        }
+
         [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
         [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder cls, int nMax);
@@ -109,6 +185,8 @@ namespace TaskbarHost
         public string Mode { get; set; } = "bar";
         /// <summary>bar 模式下是否隐藏 Windows 原生任务栏并接管工作区（退出时恢复）。</summary>
         public bool TakeOverSystemTaskbar { get; set; } = true;
+        /// <summary>前台窗口全屏铺满主屏（游戏/全屏视频）时，条挪到副屏（有副屏才挪）；退出全屏回主屏。</summary>
+        public bool FullscreenToSecondary { get; set; } = true;
 
         public bool IsLauncherMode => string.Equals(Mode, "launcher", StringComparison.OrdinalIgnoreCase);
 
@@ -129,6 +207,7 @@ namespace TaskbarHost
                         if (map.ContainsKey("subtitleScript") && map["subtitleScript"] is string s && s.Trim().Length > 0) cfg.SubtitleScript = s.Trim();
                         if (map.ContainsKey("mode") && map["mode"] is string m && m.Trim().Length > 0) cfg.Mode = m.Trim();
                         if (map.ContainsKey("takeOverSystemTaskbar") && map["takeOverSystemTaskbar"] is bool t) cfg.TakeOverSystemTaskbar = t;
+                        if (map.ContainsKey("fullscreenToSecondary") && map["fullscreenToSecondary"] is bool f) cfg.FullscreenToSecondary = f;
                     }
                     return cfg;
                 }

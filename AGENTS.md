@@ -13,5 +13,6 @@
 - 截图自检坑：非 DPI 感知进程里 `CopyFromScreen` 抓的是物理屏左上角一块（本机 2560×1440 → 只抓到 1707×960），看不到底部的条；要先 `SetProcessDPIAware()`。远程桌面**断开**时截屏直接失败（句柄无效），`query session` 看状态。
 - 远程桌面换分辨率（用户从不同设备远控，2560×1440 / 1920×1080 / 断开时虚拟屏 3096×2064@250% 来回变）：
   `SystemEvents.DisplaySettingsChanged` / `SessionSwitch`(RemoteConnect/ConsoleConnect/Unlock) → 800ms 去抖 → `TaskbarForm.Relayout()` 按当前主屏重摆 + `NativeTaskbar.RetakeOver()` 补藏原生任务栏；另有 5s 巡检（`_keepVisibleTimer`）条不在应在的位置就拉回。屏幕尺寸用 `Native.PrimaryScreenBounds()`（GetSystemMetrics），别用 `Screen.PrimaryScreen`（有缓存）。
+- 游戏全屏挪副屏（2026-11-03，`fullscreenToSecondary` 默认开）：`_gameWatch` 每秒纯 P/Invoke 问 `Native.ForegroundFullscreenOnPrimary()`（前台窗口 rect 盖满主屏 = 游戏/全屏视频；Progman/WorkerW/Shell_TrayWnd、自己进程、cloaked UWP 不算；最大化窗口因工作区离底 48px 天然不误判），状态翻转 → 条挪副屏（`BarTargetScreenBounds()`：`ScreenBounds()` 实时枚举取第一块非主屏，没有副屏留主屏），全屏结束回主屏。音量/菜单/活跃度三个弹窗构造时按 `BarTargetScreenBounds()` 定位，跟着条所在屏走。远控全屏/全屏视频也会触发，属预期。
 - 工作区：助手 `setworkarea`（SPIF_SENDCHANGE）回 ok 但会被原生任务栏 appbar 的 48 保留区立刻盖回，实际工作区 = 原生默认（最大化窗口离底 48，我们 40 高的条放得下）。**别加工作区自愈巡检**——争不过系统，只会每轮刷日志（2026-11-02 试过已删）。
 - 退出恢复工作区：接管时记原生工作区相对屏幕四边的缩进，退出时套到**当前**屏幕（换过分辨率也对）；启动时标记文件 `native-taskbar-hidden.txt` 还在 = 上一个实例没恢复就被杀，存底不可信，底边按 Win11 默认 48。改代码要重新 build 时先停掉在跑的实例（DLL 被锁），可先用临时 `-out` 跑一遍 csc 确认能编译再停。

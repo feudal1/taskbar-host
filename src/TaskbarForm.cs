@@ -132,10 +132,10 @@ namespace TaskbarHost
             Bounds = ExpectedBounds();
         }
 
-        /// <summary>条应在的位置：当前主屏底部整宽，高 = 配置条高（物理像素）。</summary>
+        /// <summary>条应在的位置：目标屏（平时主屏，游戏全屏时副屏）底部整宽，高 = 配置条高（物理像素）。</summary>
         Rectangle ExpectedBounds()
         {
-            var b = Native.PrimaryScreenBounds();
+            var b = Ctx.BarTargetScreenBounds();
             var h = Ctx.BarPhysicalHeight();
             return new Rectangle(b.X, b.Bottom - h, b.Width, h);
         }
@@ -160,16 +160,17 @@ namespace TaskbarHost
     }
 
     /// <summary>音量小弹窗（?volume=1），屏幕居中（右下角被挡住看不见）。
-    /// 尺寸沿用 Electron 版（320x480），页面 CSS 的竖滑条按此设计。</summary>
+    /// 尺寸沿用 Electron 版（320x480），页面 CSS 的竖滑条按此设计。
+    /// 三个弹窗都定位在条当前所在屏（游戏全屏时条在副屏，弹窗也去副屏）。</summary>
     public class VolumePopupForm : WebViewForm
     {
         public VolumePopupForm(AppContext ctx) : base(ctx, Urls.Popup(ctx, "volume"))
         {
-            var b = Screen.PrimaryScreen.Bounds;
+            var b = ctx.BarTargetScreenBounds();
             var scale = DpiScale();
             var w = (int)Math.Round(320 * scale);
             var h = (int)Math.Round(480 * scale);
-            Bounds = new Rectangle((b.Width - w) / 2, (b.Height - h) / 2, w, h);
+            Bounds = new Rectangle(b.Left + (b.Width - w) / 2, b.Top + (b.Height - h) / 2, w, h);
         }
     }
 
@@ -178,11 +179,25 @@ namespace TaskbarHost
     {
         public MenuPopupForm(AppContext ctx) : base(ctx, Urls.Popup(ctx, "menu"))
         {
-            var b = Screen.PrimaryScreen.Bounds;
+            var b = ctx.BarTargetScreenBounds();
             var scale = DpiScale();
             var w = (int)Math.Round(380 * scale);
             var h = (int)Math.Round(620 * scale);
             Bounds = new Rectangle(b.Left + (int)(6 * scale),
+                b.Bottom - ctx.BarPhysicalHeight() - h - (int)(4 * scale), w, h);
+        }
+    }
+
+    /// <summary>活跃度挡位弹窗（?activity=1），任务栏右端上方（活跃度徽章/时钟一带）。</summary>
+    public class ActivityPopupForm : WebViewForm
+    {
+        public ActivityPopupForm(AppContext ctx) : base(ctx, Urls.Popup(ctx, "activity"))
+        {
+            var b = ctx.BarTargetScreenBounds();
+            var scale = DpiScale();
+            var w = (int)Math.Round(300 * scale);
+            var h = (int)Math.Round(320 * scale);
+            Bounds = new Rectangle(b.Right - w - (int)(8 * scale),
                 b.Bottom - ctx.BarPhysicalHeight() - h - (int)(4 * scale), w, h);
         }
     }

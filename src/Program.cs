@@ -43,6 +43,8 @@ namespace TaskbarHost
         System.Threading.Timer _rehideTimer;
         System.Threading.Timer _keepVisibleTimer;
         System.Threading.Timer _relayoutDebounce; // 显示变化事件去抖：连着来一串只摆一次
+        System.Threading.Timer _gameWatch;        // 全屏前台轮询：游戏/全屏视频开 → 条挪副屏，退 → 回主屏
+        volatile bool _fullscreenGame;
         public volatile string LastExternalForegroundHwnd = "";
         public volatile bool SuppressForegroundTracking;
         int _quitting;
@@ -75,6 +77,8 @@ namespace TaskbarHost
             }, null, 5000, 5000);
             _relayoutDebounce = new System.Threading.Timer(_ => OnUi(() => Relayout(displayChanged: true)),
                                                             null, Timeout.Infinite, Timeout.Infinite);
+            if (Config.FullscreenToSecondary)
+                _gameWatch = new System.Threading.Timer(_ => WatchFullscreenGame(), null, 1000, 1000);
 
             Bar = new TaskbarForm(this);
             Bar.Show();
@@ -103,6 +107,30 @@ namespace TaskbarHost
         {
             Log.Info("显示变化: " + reason + " → " + Native.PrimaryScreenBounds().Size);
             _relayoutDebounce?.Change(800, Timeout.Infinite);
+        }
+
+        /// <summary>前台窗口全屏铺满主屏（游戏/全屏视频）→ 条挪副屏；退了 → 回主屏。
+        /// 只在状态翻转时动手，1 秒轮询纯 P/Invoke，不过助手进程。</summary>
+        void WatchFullscreenGame()
+        {
+            bool now = Native.ForegroundFullscreenOnPrimary();
+            if (now == _fullscreenGame) return;
+            _fullscreenGame = now;
+            Log.Info(now ? "前台全屏开启（游戏/全屏视频）→ 条挪副屏" : "前台全屏结束 → 条回主屏");
+            OnUi(() => Relayout(displayChanged: false));
+        }
+
+        /// <summary>条的目标屏：游戏全屏期间优先副屏（没有副屏留在主屏），平时主屏。
+        /// 实时枚举，副屏中途拔掉下一轮 Relayout 自动回主屏。</summary>
+        public System.Drawing.Rectangle BarTargetScreenBounds()
+        {
+            var screens = Native.ScreenBounds();
+            if (_fullscreenGame)
+                foreach (var s in screens)
+                    if (!s.Primary) return s.Bounds;
+            foreach (var s in screens)
+                if (s.Primary) return s.Bounds;
+            return Native.PrimaryScreenBounds(); // 枚举失败兜底
         }
 
         /// <summary>条窗体线程上执行（timer/SystemEvents 线程来的调用）；退出中或窗体没了就跳过。</summary>
@@ -171,7 +199,7 @@ namespace TaskbarHost
             try
             {
                 _foregroundWatch?.Dispose(); _rehideTimer?.Dispose(); _keepVisibleTimer?.Dispose();
-                _relayoutDebounce?.Dispose();
+                _relayoutDebounce?.Dispose(); _gameWatch?.Dispose();
                 _tray?.Dispose();
                 Bar?.Hide();
                 if (Config.TakeOverSystemTaskbar) _nativeTaskbar?.RestoreAsync()?.Wait(20000);
