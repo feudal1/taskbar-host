@@ -23,6 +23,7 @@ namespace TaskbarHost
         readonly Dictionary<string, string> _iconCache = new();
         VolumePopupForm _volumePopup;
         MenuPopupForm _menuPopup;
+        ActivityPopupForm _activityPopup;
 
         public Bridge(AppContext ctx) { _ctx = ctx; }
 
@@ -76,6 +77,7 @@ namespace TaskbarHost
                 case "toggleTaskbarMute": return ParseVolume(await win.SendLineAsync("volmute"));
                 case "toggleVolumePopup": return ToggleVolumePopup();
                 case "togglePageMenu": return ToggleMenuPopup();
+                case "toggleActivityPopup": return ToggleActivityPopup();
                 case "openAppPage": return OpenAppPage(Str(args, 0));
                 case "openTaskManager": return ShellOpen("taskmgr");
                 case "showDesktopSubtitle": return await ShowDesktopSubtitle(Str(args, 0));
@@ -373,6 +375,23 @@ namespace TaskbarHost
                 _menuPopup = new MenuPopupForm(_ctx);
                 _menuPopup.Closed += (s, e) => _menuPopup = null;
                 _menuPopup.Show();
+            });
+            return new { success = true, message = "" };
+        }
+
+        object ToggleActivityPopup()
+        {
+            BeginOnUi(_ctx.Bar, () =>
+            {
+                if (_activityPopup != null && !_activityPopup.IsDisposed)
+                {
+                    _activityPopup.Close();
+                    _activityPopup = null;
+                    return;
+                }
+                _activityPopup = new ActivityPopupForm(_ctx);
+                _activityPopup.Closed += (s, e) => _activityPopup = null;
+                _activityPopup.Show();
             });
             return new { success = true, message = "" };
         }

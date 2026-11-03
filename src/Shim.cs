@@ -48,6 +48,7 @@ namespace TaskbarHost
     toggleTaskbarMute: () => call('toggleTaskbarMute'),
     toggleVolumePopup: () => call('toggleVolumePopup'),
     togglePageMenu: () => call('togglePageMenu'),
+    toggleActivityPopup: () => call('toggleActivityPopup'),
     openAppPage: (t) => call('openAppPage', t),
     openTaskManager: () => call('openTaskManager'),
     quitDesktopApp: () => call('quitDesktopApp'),
