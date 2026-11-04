@@ -11,6 +11,9 @@ namespace TaskbarHost
     /// <summary>
     /// 常驻 PowerShell 助手（win-window-helper / win-taskbar-helper）。
     /// 与 Electron 端同一协议：stdin 写命令行，stdout 按行回一答，FIFO 配对，8 秒超时。
+    /// 写入走后台单写者队列，带 5 秒写超时，绝不在锁里阻塞写——管道写满后拿锁线程会永久冻结、
+    /// 所有调用方无超时排队饿死（2026-11-04「点退出无效」的根因）。连续 3 次命令超时或写超时
+    /// 都判助手卡死，杀掉后下次调用自动重开；Dispose 直接杀，绝不等待。
     /// </summary>
     public class HelperProcess : IDisposable
     {
@@ -21,10 +24,16 @@ namespace TaskbarHost
                 new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
+        /// <summary>待写命令（FIFO 配对要求按序写），连带自己的槽以便失败时报对地方。</summary>
+        class OutItem { public string Line; public Slot Slot; }
+
         readonly string _script;
         readonly object _gate = new();
         readonly List<Slot> _slots = new();
+        readonly Queue<OutItem> _outbox = new();
         Process _proc;
+        bool _pumping;       // 后台写任务在跑（单写者，保 FIFO）
+        int _timeoutStreak;  // 连续超时数：卡死检测，任意回话清零
 
         public HelperProcess(string script)
         {
@@ -39,20 +48,9 @@ namespace TaskbarHost
             {
                 if (_proc == null) Spawn();
                 _slots.Add(slot);
-                try
-                {
-                    _proc.StandardInput.WriteLine(line);
-                    _proc.StandardInput.Flush();
-                }
-                catch (Exception ex)
-                {
-                    _slots.Remove(slot);
-                    slot.Done = true;
-                    TryKillLocked();
-                    slot.Tcs.SetException(new Exception("助手管道已关闭: " + ex.Message));
-                    return slot.Tcs.Task;
-                }
+                _outbox.Enqueue(new OutItem { Line = line, Slot = slot });
             }
+            PumpOutbox();
 
             var timeout = new CancellationTokenSource(timeoutMs);
             timeout.Token.Register(() =>
@@ -62,10 +60,76 @@ namespace TaskbarHost
                 if (removed)
                 {
                     slot.Done = true;
+                    var strike = Interlocked.Increment(ref _timeoutStreak);
+                    if (strike >= 3) KillWedged(strike);
                     slot.Tcs.TrySetException(new Exception("助手命令超时: " + line));
                 }
             });
             return slot.Tcs.Task;
+        }
+
+        /// <summary>单写者泵：逐条取队首命令写到当前助手 stdin（锁外写，最多 5 秒）。
+        /// 写超时/管道断 = 助手卡死，就地处决，本条报错，后续调用自动重开新助手。</summary>
+        void PumpOutbox()
+        {
+            lock (_gate)
+            {
+                if (_pumping || _outbox.Count == 0) return;
+                _pumping = true;
+            }
+            _ = Task.Run(() =>
+            {
+                while (true)
+                {
+                    OutItem item;
+                    Process proc;
+                    lock (_gate)
+                    {
+                        if (_outbox.Count == 0) { _pumping = false; return; }
+                        item = _outbox.Dequeue();
+                        proc = _proc;
+                    }
+                    var err = WriteWithTimeout(proc, item.Line);
+                    if (err == null) continue;
+                    lock (_gate)
+                    {
+                        if (err.StartsWith("写超时")) TryKillLocked(); // 不读管道，就地正法
+                        _slots.Remove(item.Slot);
+                        item.Slot.Done = true;
+                    }
+                    item.Slot.Tcs.TrySetException(new Exception("助手" + err));
+                }
+            });
+        }
+
+        /// <summary>返回 null = 已写入；否则给失败原因。绝不阻塞超过 5 秒。</summary>
+        static string WriteWithTimeout(Process proc, string line)
+        {
+            if (proc == null) return "未启动";
+            try
+            {
+                var write = proc.StandardInput.WriteLineAsync(line);
+                if (Task.WaitAny(new[] { write }, 5000) == -1)
+                {
+                    write.ContinueWith(t => _ = t.Exception, TaskScheduler.Default); // 吸掉迟到的失败
+                    return "写超时（助手卡死不读管道）";
+                }
+                if (write.IsFaulted) return "管道已关闭: " + write.Exception?.GetBaseException()?.Message;
+                return null;
+            }
+            catch (Exception ex) { return "管道已关闭: " + ex.Message; }
+        }
+
+        /// <summary>连续超时视为卡死：杀掉，下次 SendLineAsync 自动 Spawn 新助手。</summary>
+        void KillWedged(int strike)
+        {
+            lock (_gate)
+            {
+                if (_proc == null) return;
+                Log.Info("助手连续超时 " + strike + " 次 → 判卡死杀掉，下次调用重开 " + Path.GetFileName(_script));
+                _timeoutStreak = 0;
+                TryKillLocked();
+            }
         }
 
         /// <summary>严格 FIFO：响应行交给最早未完成的槽。</summary>
@@ -74,6 +138,7 @@ namespace TaskbarHost
             Slot target = null;
             lock (_gate)
             {
+                _timeoutStreak = 0; // 有回话就是活的
                 for (int i = 0; i < _slots.Count; i++)
                 {
                     if (_slots[i].Done) continue;
@@ -140,7 +205,7 @@ namespace TaskbarHost
 
         public void Dispose()
         {
-            try { _proc?.StandardInput.WriteLine("exit"); } catch { }
+            // 直接杀，不解释不等待。以前的阻塞 WriteLine("exit") 会让 AppContext.Quit 永远挂死（退出无效）。
             lock (_gate) TryKillLocked();
             FaultAll("助手已停止");
         }
