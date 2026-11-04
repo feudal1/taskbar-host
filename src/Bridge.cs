@@ -524,19 +524,69 @@ namespace TaskbarHost
             }
         }
 
-        // ---------- 一键熄屏（屏保 + 关显示器） ----------
+        // ---------- 一键熄屏（关显示器 + 保持巡检） ----------
+
+        static System.Threading.Timer _screenOffTimer;
+        static uint _screenOffBaseIdleMs; // 熄屏那一刻的输入空闲毫秒数
+        static int _screenOffStartTick;
+        static int _screenOffTotalMs;
 
         static object SleepDisplay()
         {
             try
             {
-                Native.ScreensaverAndSleepDisplay();
-                Log.Info("一键熄屏：屏保 + 关显示器");
+                var cfg = AppContext.Current.Config;
+                if (cfg.ScreenOffLock) Native.LockNow();
+                StopScreenOffKeeper();
+                _screenOffBaseIdleMs = Native.LastInputIdleMs();
+                _screenOffStartTick = Environment.TickCount;
+                _screenOffTotalMs = Math.Max(0, cfg.ScreenOffEnforceSeconds) * 1000;
+                Native.TurnOffMonitors();
+                Log.Info($"一键熄屏：显示器已关，锁定={cfg.ScreenOffLock}，保持 {cfg.ScreenOffEnforceSeconds}s（基线空闲 {_screenOffBaseIdleMs}ms）");
+                if (_screenOffTotalMs > 0)
+                    _screenOffTimer = new System.Threading.Timer(ScreenOffTick, null, 1000, 1000);
                 return new { success = true, message = "" };
             }
             catch (Exception ex)
             {
                 return new { success = false, message = "熄屏失败: " + ex.Message };
+            }
+        }
+
+        static void StopScreenOffKeeper()
+        {
+            _screenOffTimer?.Dispose();
+            _screenOffTimer = null;
+        }
+
+        /// <summary>保持巡检：SC_MONITORPOWER 只灭一次，有应用重新点亮或周期性合成输入
+        /// （手柄摇杆漂移等）屏会再亮。只要熄屏后没出现「新的」鼠标/键盘输入（用户回来了），
+        /// 就每秒把屏再按回去；到点或检测到新输入即停手。判据：空闲毫秒 + 熄屏时的基线
+        /// 小于已流逝时间 = 中间发生过熄屏时不存在的输入。</summary>
+        static void ScreenOffTick(object _)
+        {
+            try
+            {
+                int elapsed = unchecked(Environment.TickCount - _screenOffStartTick);
+                if (elapsed >= _screenOffTotalMs)
+                {
+                    StopScreenOffKeeper();
+                    Log.Info("熄屏保持结束");
+                    return;
+                }
+                uint idle = Native.LastInputIdleMs();
+                if (idle + _screenOffBaseIdleMs < (uint)elapsed)
+                {
+                    StopScreenOffKeeper();
+                    Log.Info($"熄屏保持：检测到新输入（空闲 {idle}ms），停止保持并交还控制");
+                    return;
+                }
+                Native.TurnOffMonitors();
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("熄屏保持巡检失败", ex);
+                StopScreenOffKeeper();
             }
         }
     }

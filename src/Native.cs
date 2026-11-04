@@ -136,10 +136,9 @@ namespace TaskbarHost
             return (pid, parts[1], parts[2]);
         }
 
-        // ---------- 一键熄屏：屏保 + 关显示器 ----------
+        // ---------- 一键熄屏：关显示器 + 保持 ----------
 
         const uint WM_SYSCOMMAND = 0x0112;
-        const int SC_SCREENSAVE = 0xF140;
         const int SC_MONITORPOWER = 0xF170;
         const int MONITOR_OFF = 2;
         static readonly IntPtr HWND_BROADCAST = new IntPtr(0xFFFF);
@@ -148,17 +147,35 @@ namespace TaskbarHost
         [DllImport("user32.dll")]
         static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
 
-        [DllImport("user32.dll")]
-        static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+        [StructLayout(LayoutKind.Sequential)]
+        struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
 
-        /// <summary>一键熄屏：先广播启动屏保（配置了屏保就走屏保，可带锁定），再关掉所有显示器；
-        /// 动鼠标/键盘即恢复。超时/挂起窗口直接放弃（SMTO_ABORTIFHUNG），不卡调用线程。</summary>
-        public static void ScreensaverAndSleepDisplay()
+        [DllImport("user32.dll")]
+        static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
+
+        [DllImport("user32.dll")]
+        static extern bool LockWorkStation();
+
+        /// <summary>距最后一次鼠标/键盘输入过去的毫秒数；查询失败返回 0（当作刚有输入）。
+        /// 合成输入（SendInput）也会刷新这个值，没法和真人输入区分。</summary>
+        public static uint LastInputIdleMs()
         {
-            PostMessage(HWND_BROADCAST, WM_SYSCOMMAND, (IntPtr)SC_SCREENSAVE, IntPtr.Zero);
+            var info = new LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO)) };
+            if (!GetLastInputInfo(ref info)) return 0;
+            return unchecked((uint)Environment.TickCount - info.dwTime);
+        }
+
+        /// <summary>广播关掉所有显示器（SC_MONITORPOWER）。只管灭这一次，有应用重新点亮或
+        /// 周期性输入（手柄摇杆漂移、鼠标抖动）会再亮，配合熄屏保持巡检用。</summary>
+        public static void TurnOffMonitors()
+        {
             SendMessageTimeout(HWND_BROADCAST, WM_SYSCOMMAND, (IntPtr)SC_MONITORPOWER, (IntPtr)MONITOR_OFF,
                 SMTO_ABORTIFHUNG, 2000, out _);
         }
+
+        /// <summary>锁定工作站（Win+L 等效）。原来的「广播启动屏保」在本机没配屏保时是无效动作，
+        /// 且屏保一旦启动会立刻把刚关掉的显示器再点亮，改成需要锁定时直接 LockWorkStation。</summary>
+        public static bool LockNow() => LockWorkStation();
 
         // ---------- 触摸键盘：ITipInvocation.Toggle ----------
 
@@ -214,6 +231,10 @@ namespace TaskbarHost
         /// <summary>游戏进程名单（exe 名，大小写不敏感，可带 .exe）：任一在跑条就挪副屏（窗口化/切出桌面也算），全退回主屏。空数组 = 只按全屏判断。</summary>
         public string[] GameProcesses { get; set; } =
             { "GTA5_Enhanced.exe", "FiveM.exe", "left4dead2.exe", "MonsterHunterWorld.exe" };
+        /// <summary>一键熄屏后的保持秒数：期间没有新的鼠标/键盘输入，就把被应用或输入再点亮的屏反复按回去；0 = 只灭一次不保持。</summary>
+        public int ScreenOffEnforceSeconds { get; set; } = 300;
+        /// <summary>一键熄屏同时锁定工作站（Win+L 等效）。屏会灭，回来要解锁。</summary>
+        public bool ScreenOffLock { get; set; } = false;
 
         public bool IsLauncherMode => string.Equals(Mode, "launcher", StringComparison.OrdinalIgnoreCase);
 
@@ -242,6 +263,8 @@ namespace TaskbarHost
                                 if (a is string gs && gs.Trim().Length > 0) names.Add(gs.Trim());
                             if (names.Count > 0) cfg.GameProcesses = names.ToArray();
                         }
+                        if (map.ContainsKey("screenOffEnforceSeconds") && map["screenOffEnforceSeconds"] is int e && e >= 0) cfg.ScreenOffEnforceSeconds = e;
+                        if (map.ContainsKey("screenOffLock") && map["screenOffLock"] is bool l) cfg.ScreenOffLock = l;
                     }
                     return cfg;
                 }
