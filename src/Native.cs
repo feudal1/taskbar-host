@@ -230,7 +230,7 @@ namespace TaskbarHost
         public bool FullscreenToSecondary { get; set; } = true;
         /// <summary>游戏进程名单（exe 名，大小写不敏感，可带 .exe）：任一在跑条就挪副屏（窗口化/切出桌面也算），全退回主屏。空数组 = 只按全屏判断。</summary>
         public string[] GameProcesses { get; set; } =
-            { "GTA5_Enhanced.exe", "FiveM.exe", "left4dead2.exe", "MonsterHunterWorld.exe" };
+            { "GTA5.exe", "GTA5_Enhanced.exe", "FiveM.exe", "left4dead2.exe", "MonsterHunterWorld.exe" };
         /// <summary>一键熄屏后的保持秒数：期间没有新的鼠标/键盘输入，就把被应用或输入再点亮的屏反复按回去；0 = 只灭一次不保持。</summary>
         public int ScreenOffEnforceSeconds { get; set; } = 300;
         /// <summary>一键熄屏同时锁定工作站（Win+L 等效）。屏会灭，回来要解锁。</summary>

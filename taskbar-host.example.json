@@ -5,7 +5,7 @@
   "mode": "bar",
   "takeOverSystemTaskbar": true,
   "fullscreenToSecondary": true,
-  "gameProcesses": ["GTA5_Enhanced.exe", "FiveM.exe", "left4dead2.exe", "MonsterHunterWorld.exe"],
+  "gameProcesses": ["GTA5.exe", "GTA5_Enhanced.exe", "FiveM.exe", "left4dead2.exe", "MonsterHunterWorld.exe"],
   "screenOffEnforceSeconds": 300,
   "screenOffLock": false
 }
