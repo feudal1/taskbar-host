@@ -526,6 +526,14 @@ public static class WinAct {
     root.Close();
     return list.Count == 0 ? "none" : string.Join("\u001e", list.ToArray());
   }
+  public static string NotifyExeOf(string id) {
+    if (id.Length == 0) return "";
+    for (int i = 0; i < id.Length; i++) { if (id[i] < '0' || id[i] > '9') return ""; }
+    RegistryKey sub = Registry.CurrentUser.OpenSubKey(@"Control Panel\NotifyIconSettings\" + id);
+    if (sub == null) return "";
+    try { return ResolveExe(Convert.ToString(sub.GetValue("ExecutablePath"))); }
+    finally { sub.Close(); }
+  }
   public static string NotifyClick(string id) {
     if (id.Length == 0) return "err id";
     for (int i = 0; i < id.Length; i++) { if (id[i] < '0' || id[i] > '9') return "err id"; }
@@ -540,7 +548,6 @@ public static class WinAct {
     if (exe.Length == 0) return "err path";
     string baseName = System.IO.Path.GetFileName(exe);
     if (ClickNotifyHost(baseName, uid)) return "ok";
-    if (baseName.Equals("QQ.exe", StringComparison.OrdinalIgnoreCase)) return "err no-tray-host";
     IntPtr h = FindExeWindow(baseName);
     if (h == IntPtr.Zero) {
       try { Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true }); return "ok"; }
@@ -576,6 +583,38 @@ while ($true) {
     elseif ($line.StartsWith('apps ')) { [Console]::Out.WriteLine([WinAct]::Apps([uint32]$line.Substring(5))) }
     elseif ($line -eq 'nicons') { [Console]::Out.WriteLine([WinAct]::NotifyIcons()) }
     elseif ($line.StartsWith('nclick ')) { [Console]::Out.WriteLine([WinAct]::NotifyClick($line.Substring(7).Trim())) }
+    elseif ($line.StartsWith('nkill ')) {
+      $id = $line.Substring(6).Trim()
+      $exe = [WinAct]::NotifyExeOf($id)
+      if ([string]::IsNullOrEmpty($exe) -or -not (Test-Path -LiteralPath $exe)) {
+        [Console]::Out.WriteLine('err path')
+      } else {
+        $target = [System.IO.Path]::GetFullPath($exe)
+        $hits = @()
+        foreach ($w in (Get-CimInstance Win32_Process)) {
+          $ep = $w.ExecutablePath
+          if ([string]::IsNullOrEmpty($ep)) { continue }
+          try { if ([System.IO.Path]::GetFullPath($ep) -ieq $target) { $hits += $w } } catch { }
+        }
+        if ($hits.Count -eq 0) {
+          [Console]::Out.WriteLine('err no-process')
+        } else {
+          foreach ($h in $hits) {
+            try {
+              $pr = Get-Process -Id $h.ProcessId -ErrorAction Stop
+              if ($pr.MainWindowHandle -ne [IntPtr]::Zero) { [void]$pr.CloseMainWindow() }
+            } catch { }
+          }
+          Start-Sleep -Milliseconds 600
+          foreach ($h in $hits) { try { Stop-Process -Id $h.ProcessId -Force -ErrorAction Stop } catch { } }
+          Start-Sleep -Milliseconds 200
+          $alive = 0
+          foreach ($h in $hits) { if (Get-Process -Id $h.ProcessId -ErrorAction SilentlyContinue) { $alive++ } }
+          $ended = $hits.Count - $alive
+          if ($ended -gt 0) { [Console]::Out.WriteLine("ok $ended") } else { [Console]::Out.WriteLine('err no-process') }
+        }
+      }
+    }
     elseif ($line.StartsWith('alive ')) { [Console]::Out.WriteLine([WinAct]::Alive([int64]$line.Substring(6))) }
     elseif ($line.StartsWith('list ')) { [Console]::Out.WriteLine([WinAct]::List($line.Substring(5))) }
     elseif ($line.StartsWith('min ')) { [WinAct]::Minimize([int64]$line.Substring(4)); [Console]::Out.WriteLine('ok') }

@@ -42,6 +42,8 @@ namespace TaskbarHost
     closeOpenWindow: (h) => call('closeOpenWindow', h),
     listTrayIcons: () => call('listTrayIcons'),
     clickTrayIcon: (id) => call('clickTrayIcon', id),
+    trayIconMenu: () => call('trayIconMenu'),
+    closeTrayApp: (id) => call('closeTrayApp', id),
     getTaskbarBattery: () => call('getTaskbarBattery'),
     getTaskbarVolume: () => call('getTaskbarVolume'),
     setTaskbarVolume: (p) => call('setTaskbarVolume', p),

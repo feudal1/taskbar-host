@@ -71,6 +71,8 @@ namespace TaskbarHost
                 case "closeOpenWindow": return await CloseOpenWindow(Str(args, 0));
                 case "listTrayIcons": return await ListTrayIcons();
                 case "clickTrayIcon": return await ClickTrayIcon(Str(args, 0));
+                case "trayIconMenu": return await TrayIconMenu();
+                case "closeTrayApp": return await CloseTrayApp(Str(args, 0));
                 case "getTaskbarBattery": return await GetBattery();
                 case "getTaskbarVolume": return ParseVolume(await win.SendLineAsync("vol"));
                 case "setTaskbarVolume": return ParseVolume(await win.SendLineAsync("volset " + Num(args, 0)));
@@ -323,6 +325,51 @@ namespace TaskbarHost
                 return new { success = false, message = "托盘图标无效" };
             var line = await _ctx.WindowHelper.SendLineAsync("nclick " + id);
             if (line != "ok") return new { success = false, message = line == null || line.Length == 0 ? "打不开托盘图标" : line };
+            return new { success = true, message = "" };
+        }
+
+        /// <summary>托盘图标右键菜单：原生弹「打开 / 关闭应用」，返回用户选的动作（取消为空串）。
+        /// 菜单出现在鼠标位置；选完或点掉后 promise 才返回。</summary>
+        Task<object> TrayIconMenu()
+        {
+            if (_ctx.Bar == null || _ctx.Bar.IsDisposed)
+                return Task.FromResult<object>(new { success = false, message = "没有任务栏窗体", action = "" });
+            var tcs = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
+            BeginOnUi(_ctx.Bar, () =>
+            {
+                ContextMenuStrip menu = null;
+                try
+                {
+                    var chosen = "";
+                    menu = new ContextMenuStrip();
+                    menu.Items.Add("打开", null, (s, e) => chosen = "open");
+                    menu.Items.Add("关闭应用", null, (s, e) => chosen = "close");
+                    menu.Closed += (s, e) =>
+                    {
+                        try { tcs.TrySetResult(new { success = true, message = "", action = chosen }); }
+                        finally { menu.Dispose(); }
+                    };
+                    menu.Show();
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("托盘菜单失败", ex);
+                    menu?.Dispose();
+                    tcs.TrySetResult(new { success = false, message = ex.Message, action = "" });
+                }
+            });
+            return tcs.Task;
+        }
+
+        /// <summary>右键「关闭应用」：结束该托盘图标对应 exe 的全部进程
+        ///（helper 先对有主窗口的进程发 WM_CLOSE 宽限，没退的再强杀）。</summary>
+        async Task<object> CloseTrayApp(string id)
+        {
+            if (string.IsNullOrEmpty(id) || !id.All(char.IsDigit))
+                return new { success = false, message = "托盘图标无效" };
+            var line = await _ctx.WindowHelper.SendLineAsync("nkill " + id);
+            if (line == null || line.StartsWith("err"))
+                return new { success = false, message = line == null || line.Length == 0 ? "关闭失败" : line };
             return new { success = true, message = "" };
         }
 
