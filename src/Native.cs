@@ -126,8 +126,9 @@ namespace TaskbarHost
         [DllImport("irprops.cpl")] static extern bool BluetoothFindDeviceClose(IntPtr hFind);
         [DllImport("kernel32.dll", SetLastError = true)] static extern bool DeviceIoControl(IntPtr h, uint code, ref ulong ib, uint il, IntPtr ob, uint ol, out uint ret, IntPtr ov);
         [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
-        [DllImport("bthprops.cpl")] static extern uint BluetoothEnumerateInstalledServices(IntPtr hRadio, ref BT_DEVICE_INFO dev, ref uint count, Guid[] guids);
-        [DllImport("bthprops.cpl")] static extern uint BluetoothSetServiceStateEx(IntPtr hwnd, ref BT_DEVICE_INFO dev, ref Guid svc, uint flags);
+        [DllImport("bthprops.cpl")] static extern uint BluetoothEnumerateInstalledServices(IntPtr hRadio, ref BT_DEVICE_INFO dev, ref uint count, [In, Out] Guid[] guids);
+        /// <summary>启用设备服务（EM037 实测本机只有 irprops.cpl 的非 Ex 版；Ex 是 EntryPointNotFound）。</summary>
+        [DllImport("irprops.cpl")] static extern uint BluetoothSetServiceState(IntPtr hRadio, ref BT_DEVICE_INFO dev, ref Guid svc, uint flags);
 
         /// <summary>音频类服务 GUID——连接耳机时把没启用的逐个启用（启用=连上该配置文件）。</summary>
         static readonly Guid[] BT_AUDIO_SVCS = {
@@ -249,8 +250,8 @@ namespace TaskbarHost
                 {
                     if (installed.Contains(svc)) continue;
                     var g = svc;
-                    uint r = BluetoothSetServiceStateEx(IntPtr.Zero, ref info, ref g, 1 /*ENABLE*/);
-                    if (r != 0) Log.Warn("蓝牙服务启用失败 " + info.Name + " " + svc, new System.ComponentModel.Win32Exception((int)r));
+                    uint r = BluetoothSetServiceState(h, ref info, ref g, 1 /*ENABLE*/);
+                    if (r != 0) Log.Warn("蓝牙服务启用失败 " + info.Name + " " + svc + " r=" + r);
                 }
             }
             finally { CloseHandle(h); }

@@ -139,6 +139,18 @@ namespace TaskbarHost
 
         /// <summary>条应在的位置：目标屏（平时主屏，游戏全屏时副屏）底部整宽，高 = 配置条高（物理像素）。
         /// 原生托盘条带开着且条在主屏时，右端给条带让出 trayStripPx。</summary>
+        /// <summary>点击不抢键盘焦点/输入法上下文——和原生任务栏一致（之前抢焦点会表现为
+        /// 「点了任务栏中文输入法没了」，2026-11-09 反馈）。</summary>
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= 0x08000000; // WS_EX_NOACTIVATE
+                return cp;
+            }
+        }
+
         Rectangle ExpectedBounds()
         {
             var b = Ctx.BarTargetScreenBounds();
