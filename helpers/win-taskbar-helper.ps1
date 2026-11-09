@@ -30,6 +30,14 @@ public static class WinTaskbarCtrl {
     try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { }
     IntPtr h = FindWindow("Shell_TrayWnd", null);
     if (h == IntPtr.Zero) return "none";
+    // 副屏任务栏保持隐藏（Win+D 会把它们请回来，traystrip 就是接管状态下的常显形态）
+    IntPtr after = IntPtr.Zero;
+    for (int i = 0; i < 8; i++) {
+      IntPtr s = FindWindowEx(IntPtr.Zero, after, "Shell_SecondaryTrayWnd", null);
+      if (s == IntPtr.Zero) break;
+      ShowWindow(s, 0);
+      after = s;
+    }
     ShowWindow(h, 5);
     RECT rc;
     if (!GetClientRect(h, out rc)) return "none";

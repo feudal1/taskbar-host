@@ -75,6 +75,7 @@ namespace TaskbarHost
                 case "openWindowMenu": return await OpenWindowMenu(Bool(args, 0));
                 case "pinTaskbarShortcut": return PinTaskbarShortcut(Str(args, 0));
                 case "listTrayIcons": return await ListTrayIcons();
+                case "barInfo": return BarInfo();
                 case "clickTrayIcon": return await ClickTrayIcon(Str(args, 0));
                 case "trayIconMenu": return await TrayIconMenu();
                 case "closeTrayApp": return await CloseTrayApp(Str(args, 0));
@@ -375,6 +376,15 @@ namespace TaskbarHost
 
         // ---------- 托盘图标 ----------
 
+        /// <summary>条当前形态：strip = 原生托盘条带正露着（条在主屏且 trayStripPx>0），
+        /// 页面据此藏自己的假托盘图标和时钟，免得和真条带重复。</summary>
+        object BarInfo()
+        {
+            var strip = _ctx.Config.TrayStripPx > 0
+                && _ctx.BarTargetScreenBounds() == Native.PrimaryScreenBounds();
+            return new { success = true, strip };
+        }
+
         async Task<object> ListTrayIcons()
         {
             var line = await _ctx.WindowHelper.SendLineAsync("nicons");
@@ -622,8 +632,8 @@ namespace TaskbarHost
             {
                 try
                 {
-                    using var form = new TaskbarDialogForm(message, confirm, _ctx.BarPhysicalHeight());
-                    var dr = form.ShowDialog();
+                    using var form = new TaskbarDialogForm(message, confirm, _ctx.BarPhysicalHeight(), _ctx.BarTargetScreenBounds());
+                    var dr = form.ShowDialog(_ctx.Bar);
                     tcs.TrySetResult(new { success = true, ok = dr == DialogResult.OK, message = "" });
                 }
                 catch (Exception ex)

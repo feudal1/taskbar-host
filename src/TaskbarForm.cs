@@ -132,12 +132,16 @@ namespace TaskbarHost
             Bounds = ExpectedBounds();
         }
 
-        /// <summary>条应在的位置：目标屏（平时主屏，游戏全屏时副屏）底部整宽，高 = 配置条高（物理像素）。</summary>
+        /// <summary>条应在的位置：目标屏（平时主屏，游戏全屏时副屏）底部整宽，高 = 配置条高（物理像素）。
+        /// 原生托盘条带开着且条在主屏时，右端给条带让出 trayStripPx。</summary>
         Rectangle ExpectedBounds()
         {
             var b = Ctx.BarTargetScreenBounds();
             var h = Ctx.BarPhysicalHeight();
-            return new Rectangle(b.X, b.Bottom - h, b.Width, h);
+            int w = b.Width;
+            var strip = Ctx.Config.TrayStripPx;
+            if (strip > 0 && b == Native.PrimaryScreenBounds()) w -= strip;
+            return new Rectangle(b.X, b.Bottom - h, w, h);
         }
 
         /// <summary>按当前主屏重摆（远程桌面换分辨率/重连后条会停在旧分辨率的位置）。UI 线程调用，返回是否挪了。</summary>

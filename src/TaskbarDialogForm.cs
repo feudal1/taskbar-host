@@ -10,7 +10,8 @@ namespace TaskbarHost
     /// </summary>
     public class TaskbarDialogForm : Form
     {
-        public TaskbarDialogForm(string message, bool confirm, int barHeightPx)
+        /// <param name="barBounds">条当前所在屏的矩形——弹窗定位到那块屏右下（之前写死主屏，条在副屏时确认框弹到看不见的地方）。</param>
+        public TaskbarDialogForm(string message, bool confirm, int barHeightPx, Rectangle barBounds)
         {
             var scale = Native.UiScale();
             var w = (int)(400 * scale);
@@ -20,7 +21,7 @@ namespace TaskbarHost
             ShowInTaskbar = false;
             TopMost = true;
             BackColor = Color.FromArgb(24, 26, 32);
-            var bar = Screen.PrimaryScreen.Bounds;
+            var bar = barBounds;
             Location = new Point(
                 bar.Right - w - (int)(16 * scale),
                 bar.Bottom - barHeightPx - h - (int)(10 * scale));

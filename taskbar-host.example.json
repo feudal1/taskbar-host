@@ -1,11 +1,12 @@
 {
   "url": "http://localhost:5173/?shell=taskbar",
-  "barHeight": 52,
+  "barHeight": 48,
   "subtitleScript": "..\\desktop_subtitle.py",
   "mode": "bar",
   "takeOverSystemTaskbar": true,
   "fullscreenToSecondary": true,
   "gameProcesses": ["GTA5.exe", "GTA5_Enhanced.exe", "FiveM.exe", "left4dead2.exe", "MonsterHunterWorld.exe"],
   "screenOffEnforceSeconds": 300,
-  "screenOffLock": false
+  "screenOffLock": false,
+  "trayStripPx": 640
 }

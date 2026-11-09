@@ -28,6 +28,16 @@ namespace TaskbarHost
 
         public NativeTaskbar(HelperProcess helper) { _helper = helper; }
 
+        /// <summary>接管状态下原生任务栏该有的样子：条带开着且条在主屏 → traystrip（裁成右端托盘条带常显），
+        /// 否则 → hide（整片藏，含副屏）。traystrip 自己也会藏副屏任务栏，一条命令等价 hide+露条带。</summary>
+        string StripOrHide()
+        {
+            var px = AppContext.Current.Config.TrayStripPx;
+            if (px > 0 && AppContext.Current.BarTargetScreenBounds() == Native.PrimaryScreenBounds())
+                return "traystrip " + px;
+            return "hide";
+        }
+
         int BarPhysicalPx()
         {
             var cfg = AppContext.Current.Config;
@@ -45,7 +55,7 @@ namespace TaskbarHost
                 var saved = await _helper.SendLineAsync("getworkarea");
                 _savedWorkArea = ParseRect(saved);
                 _savedInsets = WorkAreaInsets(_savedWorkArea, staleMark);
-                await _helper.SendLineAsync("hide");
+                await _helper.SendLineAsync(StripOrHide());
                 await ApplyCustomWorkArea();
                 _ = _helper.SendLineAsync("hidedwm");
                 File.WriteAllText(HelperPaths.NativeTaskbarHiddenMark,
@@ -72,7 +82,7 @@ namespace TaskbarHost
         {
             try
             {
-                await _helper.SendLineAsync("hide").ConfigureAwait(false);
+                await _helper.SendLineAsync(StripOrHide()).ConfigureAwait(false);
                 await ApplyCustomWorkArea(force: true).ConfigureAwait(false);
                 Log.Info($"显示变化后工作区已重设 workArea={_lastAppliedKey}");
             }
@@ -82,7 +92,7 @@ namespace TaskbarHost
         public void RehideIfNeeded()
         {
             if (!File.Exists(HelperPaths.NativeTaskbarHiddenMark)) return;
-            _ = _helper.SendLineAsync("hide");
+            _ = _helper.SendLineAsync(StripOrHide());
         }
 
         /// <summary>

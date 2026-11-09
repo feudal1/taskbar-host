@@ -98,6 +98,11 @@ public static class WinAct {
   [DllImport("kernel32.dll")] public static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
   [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern bool QueryFullProcessImageName(IntPtr h, int flags, StringBuilder exe, ref int size);
   [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h);
+  [DllImport("kernel32.dll")] public static extern IntPtr VirtualAllocEx(IntPtr hProcess, IntPtr addr, uint size, uint type, uint protect);
+  [DllImport("kernel32.dll")] public static extern bool VirtualFreeEx(IntPtr hProcess, IntPtr addr, uint size, uint type);
+  [DllImport("kernel32.dll")] public static extern bool WriteProcessMemory(IntPtr hProcess, IntPtr addr, byte[] buf, int size, out int written);
+  [DllImport("kernel32.dll")] public static extern bool ReadProcessMemory(IntPtr hProcess, IntPtr addr, byte[] buf, int size, out int read);
+  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
   [StructLayout(LayoutKind.Sequential)] public struct POWERSTATUS { public byte ACLineStatus; public byte BatteryFlag; public byte BatteryLifePercent; public byte SystemStatusFlag; public int BatteryLifeTime; public int BatteryFullLifeTime; }
   [DllImport("kernel32.dll")] public static extern bool GetSystemPowerStatus(out POWERSTATUS status);
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
@@ -503,6 +508,56 @@ public static class WinAct {
     PostMessage(host, 0x8001, (IntPtr)uid, (IntPtr)0x201);
     return true;
   }
+  /// <summary>在隐藏的 Shell_TrayWnd / 溢出区 的托盘工具栏里按 NID uID 找图标按钮并双击：
+  /// 与点真任务栏图标同一条链路（explorer 转发回调给图标所属进程，由它自己弹主窗口），
+  /// QQ/微信这类收托盘后主窗口销毁、没有可激活窗口的应用只能靠这个唤回（2026-11-09）。</summary>
+  static bool TrayToolbarDblClick(int uid) {
+    IntPtr shell = FindWindow("Shell_TrayWnd", null);
+    IntPtr tray = shell == IntPtr.Zero ? IntPtr.Zero : FindWindowEx(shell, IntPtr.Zero, "TrayNotifyWnd", null);
+    IntPtr pager = tray == IntPtr.Zero ? IntPtr.Zero : FindWindowEx(tray, IntPtr.Zero, "SysPager", null);
+    IntPtr tb1 = pager == IntPtr.Zero ? IntPtr.Zero : FindWindowEx(pager, IntPtr.Zero, "ToolbarWindow32", null);
+    IntPtr ovHost = FindWindow("NotifyIconOverflowWindow", null);
+    IntPtr tb2 = ovHost == IntPtr.Zero ? IntPtr.Zero : FindWindowEx(ovHost, IntPtr.Zero, "ToolbarWindow32", null);
+    return TrayToolbarDblClickOn(tb1, uid) || TrayToolbarDblClickOn(tb2, uid);
+  }
+  static bool TrayToolbarDblClickOn(IntPtr toolbar, int uid) {
+    if (toolbar == IntPtr.Zero) return false;
+    uint pid; GetWindowThreadProcessId(toolbar, out pid);
+    IntPtr proc = OpenProcess(0x38, false, pid); // VM_OPERATION|VM_READ|VM_WRITE
+    if (proc == IntPtr.Zero) return false;
+    IntPtr mem = IntPtr.Zero;
+    try {
+      mem = VirtualAllocEx(proc, IntPtr.Zero, 1024, 0x3000, 0x04);
+      if (mem == IntPtr.Zero) return false;
+      int count = (int)SendMessage(toolbar, 0x418, IntPtr.Zero, IntPtr.Zero); // TB_BUTTONCOUNT
+      for (int i = 0; i < count && i < 64; i++) {
+        SendMessage(toolbar, 0x417, (IntPtr)i, mem); // TB_GETBUTTON → TBBUTTON(32B)
+        var tb = new byte[32]; int nr;
+        if (!ReadProcessMemory(proc, mem, tb, 32, out nr) || nr < 32) continue;
+        IntPtr dwData = (IntPtr)BitConverter.ToInt64(tb, 16); // → TRAYDATA{hwnd,uID,...}
+        if (dwData == IntPtr.Zero) continue;
+        var td = new byte[16];
+        if (!ReadProcessMemory(proc, dwData, td, 16, out nr) || nr < 16) continue;
+        if (BitConverter.ToInt32(td, 8) != uid) continue;
+        SendMessage(toolbar, 0x41D, (IntPtr)i, mem); // TB_GETITEMRECT → RECT(16B)
+        var rc = new byte[16];
+        if (!ReadProcessMemory(proc, mem, rc, 16, out nr) || nr < 16) continue;
+        int x = (BitConverter.ToInt32(rc, 0) + BitConverter.ToInt32(rc, 8)) / 2;
+        int y = (BitConverter.ToInt32(rc, 4) + BitConverter.ToInt32(rc, 12)) / 2;
+        IntPtr lp = (IntPtr)((y << 16) | (x & 0xffff));
+        PostMessage(toolbar, 0x201, (IntPtr)1, lp); // DOWN
+        PostMessage(toolbar, 0x202, (IntPtr)0, lp); // UP
+        PostMessage(toolbar, 0x203, (IntPtr)1, lp); // DBLCLK
+        PostMessage(toolbar, 0x202, (IntPtr)0, lp); // UP
+        return true;
+      }
+      return false;
+    } catch { return false; }
+    finally {
+      if (mem != IntPtr.Zero) VirtualFreeEx(proc, mem, 0, 0x8000);
+      CloseHandle(proc);
+    }
+  }
   public static string NotifyIcons() {
     var list = new List<string>();
     RegistryKey root = Registry.CurrentUser.OpenSubKey(@"Control Panel\NotifyIconSettings");
@@ -551,8 +606,12 @@ public static class WinAct {
     if (exe.Length == 0) return "err path";
     string baseName = System.IO.Path.GetFileName(exe);
     if (ClickNotifyHost(baseName, uid)) return "ok";
+    if (TrayToolbarDblClick(uid)) return "ok";
     IntPtr h = FindExeWindow(baseName);
     if (h == IntPtr.Zero) {
+      // 进程已在跑但没可激活窗口时不再二次启动——二次启动只会多开一个登录页实例（2026-11-09 QQ 实测）。
+      if (Process.GetProcessesByName(System.IO.Path.GetFileNameWithoutExtension(exe)).Length > 0)
+        return "err no-window";
       try { Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true }); return "ok"; }
       catch (Exception ex) { return "err " + ex.Message.Replace("\r", " ").Replace("\n", " "); }
     }

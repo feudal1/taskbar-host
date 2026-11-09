@@ -235,6 +235,10 @@ namespace TaskbarHost
         public int ScreenOffEnforceSeconds { get; set; } = 300;
         /// <summary>一键熄屏同时锁定工作站（Win+L 等效）。屏会灭，回来要解锁。</summary>
         public bool ScreenOffLock { get; set; } = false;
+        /// <summary>原生托盘条带（物理像素）：>0 时接管状态不整片藏 Shell_TrayWnd，裁成右边 N px 常显——
+        /// 真托盘图标（含时钟），QQ/微信这类收托盘就销毁窗口的应用只有真图标能点。条宽相应左缩 N px。
+        /// 条挪副屏（游戏/全屏）时条带一起藏。0 = 关闭。</summary>
+        public int TrayStripPx { get; set; } = 0;
 
         public bool IsLauncherMode => string.Equals(Mode, "launcher", StringComparison.OrdinalIgnoreCase);
 
@@ -265,6 +269,7 @@ namespace TaskbarHost
                         }
                         if (map.ContainsKey("screenOffEnforceSeconds") && map["screenOffEnforceSeconds"] is int e && e >= 0) cfg.ScreenOffEnforceSeconds = e;
                         if (map.ContainsKey("screenOffLock") && map["screenOffLock"] is bool l) cfg.ScreenOffLock = l;
+                        if (map.ContainsKey("trayStripPx") && map["trayStripPx"] is int tp && tp >= 0) cfg.TrayStripPx = tp;
                     }
                     return cfg;
                 }
