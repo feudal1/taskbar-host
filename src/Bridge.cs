@@ -74,6 +74,7 @@ namespace TaskbarHost
                 case "closeOpenWindow": return await CloseOpenWindow(Str(args, 0));
                 case "openWindowMenu": return await OpenWindowMenu(Bool(args, 0));
                 case "pinTaskbarShortcut": return PinTaskbarShortcut(Str(args, 0));
+                case "launchExePath": return LaunchExePath(Str(args, 0));
                 case "listTrayIcons": return await ListTrayIcons();
                 case "barInfo": return BarInfo();
                 case "clickTrayIcon": return await ClickTrayIcon(Str(args, 0));
@@ -132,7 +133,7 @@ namespace TaskbarHost
                         icon = FileIconDataUrl(candidate);
                         if (icon.Length > 0) break;
                     }
-                    rows.Add(new { name, lnkPath = lnk, iconDataUrl = icon });
+                    rows.Add(new { name, lnkPath = lnk, iconDataUrl = icon, target });
                 }
                 return rows;
             });
@@ -318,6 +319,8 @@ namespace TaskbarHost
                     menu = new ContextMenuStrip();
                     var pinItem = menu.Items.Add("固定在任务栏", null, (s, e) => chosen = "pin");
                     pinItem.Enabled = canPin;
+                    var newItem = menu.Items.Add("打开新窗口", null, (s, e) => chosen = "new");
+                    newItem.Enabled = canPin;
                     menu.Items.Add("关闭窗口", null, (s, e) => chosen = "close");
                     menu.Closed += (s, e) =>
                     {
@@ -341,6 +344,13 @@ namespace TaskbarHost
 
         /// <summary>把窗口的 exe 固定到任务栏快捷方式区：在 Quick Launch\User Pinned\TaskBar 建 .lnk。
         /// 已有指向同一 exe 的快捷方式时不重复建。</summary>
+        /// <summary>按 exe 路径启动一个新实例（窗口菜单「打开新窗口」）。路径合法性由 ShellOpen 兜。</summary>
+        static object LaunchExePath(string exePath)
+        {
+            if (string.IsNullOrWhiteSpace(exePath)) return new { success = false, message = "没有可启动的程序路径" };
+            return ShellOpen(exePath);
+        }
+
         static object PinTaskbarShortcut(string exePath)
         {
             try

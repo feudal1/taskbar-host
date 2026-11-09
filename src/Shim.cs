@@ -42,6 +42,7 @@ namespace TaskbarHost
     closeOpenWindow: (h) => call('closeOpenWindow', h),
     openWindowMenu: (canPin) => call('openWindowMenu', canPin),
     pinTaskbarShortcut: (p) => call('pinTaskbarShortcut', p),
+    launchExePath: (p) => call('launchExePath', p),
     listTrayIcons: () => call('listTrayIcons'),
     barInfo: () => call('barInfo'),
     clickTrayIcon: (id) => call('clickTrayIcon', id),
