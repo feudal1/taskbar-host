@@ -126,6 +126,16 @@ namespace TaskbarHost
         [DllImport("irprops.cpl")] static extern bool BluetoothFindDeviceClose(IntPtr hFind);
         [DllImport("kernel32.dll", SetLastError = true)] static extern bool DeviceIoControl(IntPtr h, uint code, ref ulong ib, uint il, IntPtr ob, uint ol, out uint ret, IntPtr ov);
         [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+        [DllImport("bthprops.cpl")] static extern uint BluetoothEnumerateInstalledServices(IntPtr hRadio, ref BT_DEVICE_INFO dev, ref uint count, Guid[] guids);
+        [DllImport("bthprops.cpl")] static extern uint BluetoothSetServiceStateEx(IntPtr hwnd, ref BT_DEVICE_INFO dev, ref Guid svc, uint flags);
+
+        /// <summary>音频类服务 GUID——连接耳机时把没启用的逐个启用（启用=连上该配置文件）。</summary>
+        static readonly Guid[] BT_AUDIO_SVCS = {
+            new Guid("0000110B-0000-1000-8000-00805F9B34FB"), // AudioSink A2DP 立体声
+            new Guid("0000111E-0000-1000-8000-00805F9B34FB"), // Handsfree HFP 通话
+            new Guid("00001108-0000-1000-8000-00805F9B34FB"), // Headset HSP
+            new Guid("0000110A-0000-1000-8000-00805F9B34FB"), // AudioSource
+        };
         const uint IOCTL_DISCONNECT = 0x41000C, IOCTL_CONNECT = 0x411818;
 
         public struct BtDevice { public string Name; public ulong Addr; public bool Connected; }
@@ -209,16 +219,39 @@ namespace TaskbarHost
             return new { found = true, connected = info.Connected != 0, name = info.Name ?? "" };
         }
 
-        /// <summary>按地址切一台设备的连/断。</summary>
+        /// <summary>按地址切一台设备的连/断：已连→DISCONNECT 链路；未连→CONNECT 链路 +
+        /// 逐个启用音频服务（A2DP/HFP，光连链路不开服务音频不会真的连上）。</summary>
         public static void ToggleBtDevice(ulong addr)
         {
             var h = FindBtDevice(null, addr, out var info);
-            if (h == IntPtr.Zero) return;
+            if (h == IntPtr.Zero) { Log.Warn("蓝牙设备未找到 " + addr); return; }
             try
             {
-                uint code = info.Connected != 0 ? IOCTL_DISCONNECT : IOCTL_CONNECT;
-                if (!DeviceIoControl(h, code, ref addr, 8, IntPtr.Zero, 0, out _, IntPtr.Zero))
-                    Log.Warn("蓝牙切换失败 " + info.Name, new System.ComponentModel.Win32Exception());
+                if (info.Connected != 0)
+                {
+                    if (!DeviceIoControl(h, IOCTL_DISCONNECT, ref addr, 8, IntPtr.Zero, 0, out _, IntPtr.Zero))
+                        Log.Warn("蓝牙断开失败 " + info.Name, new System.ComponentModel.Win32Exception());
+                    return;
+                }
+                if (!DeviceIoControl(h, IOCTL_CONNECT, ref addr, 8, IntPtr.Zero, 0, out _, IntPtr.Zero))
+                    Log.Warn("蓝牙链路连接失败 " + info.Name, new System.ComponentModel.Win32Exception());
+                // 列出已启用服务，缺的音频服务逐个启用（真正连上耳机）
+                uint cnt = 0;
+                BluetoothEnumerateInstalledServices(h, ref info, ref cnt, null);
+                var installed = new System.Collections.Generic.HashSet<Guid>();
+                if (cnt > 0)
+                {
+                    var guids = new Guid[cnt];
+                    BluetoothEnumerateInstalledServices(h, ref info, ref cnt, guids);
+                    foreach (var g in guids) installed.Add(g);
+                }
+                foreach (var svc in BT_AUDIO_SVCS)
+                {
+                    if (installed.Contains(svc)) continue;
+                    var g = svc;
+                    uint r = BluetoothSetServiceStateEx(IntPtr.Zero, ref info, ref g, 1 /*ENABLE*/);
+                    if (r != 0) Log.Warn("蓝牙服务启用失败 " + info.Name + " " + svc, new System.ComponentModel.Win32Exception((int)r));
+                }
             }
             finally { CloseHandle(h); }
         }
@@ -228,14 +261,9 @@ namespace TaskbarHost
         {
             var h = FindBtDevice(nameFilter, 0, out var info);
             if (h == IntPtr.Zero) return new { found = false, connected = false, name = nameFilter ?? "" };
-            try
-            {
-                ulong addr = info.Address;
-                uint code = info.Connected != 0 ? IOCTL_DISCONNECT : IOCTL_CONNECT;
-                DeviceIoControl(h, code, ref addr, 8, IntPtr.Zero, 0, out _, IntPtr.Zero);
-                System.Threading.Thread.Sleep(700);
-            }
-            finally { CloseHandle(h); }
+            CloseHandle(h);
+            ToggleBtDevice(info.Address);
+            System.Threading.Thread.Sleep(700);
             return BtHeadsetStatus(nameFilter);
         }
 
