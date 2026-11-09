@@ -103,6 +103,142 @@ namespace TaskbarHost
         [StructLayout(LayoutKind.Sequential)]
         struct AccentPolicy { public int AccentState; public int AccentFlags; public int GradientColor; public int AnimationId; }
 
+        // ===== 蓝牙耳机连/断（bthprops/irprops + radio IOCTL，用户态即可）=====
+        [StructLayout(LayoutKind.Sequential)]
+        struct BT_FIND_RADIO { public uint dwSize; }
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct BT_SEARCH { public uint dwSize; public int fAuth, fRem, fUnk, fConn, fInq; public byte cTimeout; public IntPtr hRadio; }
+        [StructLayout(LayoutKind.Sequential)]
+        public struct SYS_TIME { public short y, mo, dow, d, h, mi, s, ms; }
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        public struct BT_DEVICE_INFO
+        {
+            public uint dwSize; public ulong Address; public uint cls;
+            public int Connected, Remembered, Authenticated;
+            public SYS_TIME seen, used;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 248)] public string Name;
+        }
+        [DllImport("bthprops.cpl")] static extern IntPtr BluetoothFindFirstRadio(ref BT_FIND_RADIO p, out IntPtr hRadio);
+        [DllImport("bthprops.cpl")] static extern bool BluetoothFindNextRadio(IntPtr hFind, out IntPtr hRadio);
+        [DllImport("bthprops.cpl")] static extern bool BluetoothFindRadioClose(IntPtr hFind);
+        [DllImport("irprops.cpl")] static extern IntPtr BluetoothFindFirstDevice(ref BT_SEARCH p, ref BT_DEVICE_INFO info);
+        [DllImport("irprops.cpl")] static extern bool BluetoothFindNextDevice(IntPtr hFind, ref BT_DEVICE_INFO info);
+        [DllImport("irprops.cpl")] static extern bool BluetoothFindDeviceClose(IntPtr hFind);
+        [DllImport("kernel32.dll", SetLastError = true)] static extern bool DeviceIoControl(IntPtr h, uint code, ref ulong ib, uint il, IntPtr ob, uint ol, out uint ret, IntPtr ov);
+        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+        const uint IOCTL_DISCONNECT = 0x41000C, IOCTL_CONNECT = 0x411818;
+
+        public struct BtDevice { public string Name; public ulong Addr; public bool Connected; }
+
+        /// <summary>枚举全部无线电 × 全部配对设备（fRem=1 只要「记得的」）。</summary>
+        public static System.Collections.Generic.List<BtDevice> ListBtDevices()
+        {
+            var list = new System.Collections.Generic.List<BtDevice>();
+            var frp = new BT_FIND_RADIO { dwSize = (uint)Marshal.SizeOf<BT_FIND_RADIO>() };
+            IntPtr hFind = BluetoothFindFirstRadio(ref frp, out IntPtr hRadio);
+            while (hFind != IntPtr.Zero)
+            {
+                var sp = new BT_SEARCH
+                {
+                    dwSize = (uint)Marshal.SizeOf<BT_SEARCH>(),
+                    fRem = 1, hRadio = hRadio,
+                };
+                var di = new BT_DEVICE_INFO { dwSize = (uint)Marshal.SizeOf<BT_DEVICE_INFO>() };
+                IntPtr hDev = BluetoothFindFirstDevice(ref sp, ref di);
+                while (hDev != IntPtr.Zero)
+                {
+                    if (di.Remembered != 0 && !string.IsNullOrEmpty(di.Name))
+                        list.Add(new BtDevice { Name = di.Name, Addr = di.Address, Connected = di.Connected != 0 });
+                    if (!BluetoothFindNextDevice(hDev, ref di)) break;
+                }
+                if (hDev != IntPtr.Zero) BluetoothFindDeviceClose(hDev);
+                CloseHandle(hRadio);
+                if (!BluetoothFindNextRadio(hFind, out hRadio)) break;
+            }
+            if (hFind != IntPtr.Zero) BluetoothFindRadioClose(hFind);
+            return list;
+        }
+
+        /// <summary>找配对的蓝牙设备：addr!=0 按地址精确匹配；否则按名字包含匹配。
+        /// 返回 (radio句柄, info)；句柄用完要 CloseHandle。</summary>
+        static IntPtr FindBtDevice(string nameFilter, ulong addr, out BT_DEVICE_INFO info)
+        {
+            info = default;
+            var frp = new BT_FIND_RADIO { dwSize = (uint)Marshal.SizeOf<BT_FIND_RADIO>() };
+            IntPtr hFind = BluetoothFindFirstRadio(ref frp, out IntPtr hRadio);
+            while (hFind != IntPtr.Zero)
+            {
+                var sp = new BT_SEARCH
+                {
+                    dwSize = (uint)Marshal.SizeOf<BT_SEARCH>(),
+                    fAuth = 1, fRem = 1, fConn = 1, hRadio = hRadio,
+                };
+                var di = new BT_DEVICE_INFO { dwSize = (uint)Marshal.SizeOf<BT_DEVICE_INFO>() };
+                IntPtr hDev = BluetoothFindFirstDevice(ref sp, ref di);
+                bool picked = false;
+                while (hDev != IntPtr.Zero)
+                {
+                    if ((addr != 0 && di.Address == addr)
+                        || (addr == 0 && !string.IsNullOrEmpty(nameFilter)
+                            && (di.Name ?? "").IndexOf(nameFilter, StringComparison.OrdinalIgnoreCase) >= 0))
+                    { picked = true; break; }
+                    if (!BluetoothFindNextDevice(hDev, ref di)) break;
+                }
+                if (hDev != IntPtr.Zero) BluetoothFindDeviceClose(hDev);
+                if (picked) { BluetoothFindRadioClose(hFind); info = di; return hRadio; }
+                CloseHandle(hRadio);
+                if (!BluetoothFindNextRadio(hFind, out hRadio)) break;
+            }
+            if (hFind != IntPtr.Zero) BluetoothFindRadioClose(hFind);
+            return IntPtr.Zero;
+        }
+
+        /// <summary>查询蓝牙状态：配了名字查那台；没配返回 配对设备数 + 有无已连。</summary>
+        public static object BtHeadsetStatus(string nameFilter)
+        {
+            if (string.IsNullOrEmpty(nameFilter))
+            {
+                var l = ListBtDevices();
+                bool any = false;
+                foreach (var d in l) if (d.Connected) { any = true; break; }
+                return new { found = l.Count > 0, connected = any, name = "蓝牙设备" };
+            }
+            var h = FindBtDevice(nameFilter, 0, out var info);
+            if (h == IntPtr.Zero) return new { found = false, connected = false, name = nameFilter };
+            CloseHandle(h);
+            return new { found = true, connected = info.Connected != 0, name = info.Name ?? "" };
+        }
+
+        /// <summary>按地址切一台设备的连/断。</summary>
+        public static void ToggleBtDevice(ulong addr)
+        {
+            var h = FindBtDevice(null, addr, out var info);
+            if (h == IntPtr.Zero) return;
+            try
+            {
+                uint code = info.Connected != 0 ? IOCTL_DISCONNECT : IOCTL_CONNECT;
+                if (!DeviceIoControl(h, code, ref addr, 8, IntPtr.Zero, 0, out _, IntPtr.Zero))
+                    Log.Warn("蓝牙切换失败 " + info.Name, new System.ComponentModel.Win32Exception());
+            }
+            finally { CloseHandle(h); }
+        }
+
+        /// <summary>连上→断开，断开→连接。返回 {found, connected, name}。</summary>
+        public static object ToggleBtHeadset(string nameFilter)
+        {
+            var h = FindBtDevice(nameFilter, 0, out var info);
+            if (h == IntPtr.Zero) return new { found = false, connected = false, name = nameFilter ?? "" };
+            try
+            {
+                ulong addr = info.Address;
+                uint code = info.Connected != 0 ? IOCTL_DISCONNECT : IOCTL_CONNECT;
+                DeviceIoControl(h, code, ref addr, 8, IntPtr.Zero, 0, out _, IntPtr.Zero);
+                System.Threading.Thread.Sleep(700);
+            }
+            finally { CloseHandle(h); }
+            return BtHeadsetStatus(nameFilter);
+        }
+
         /// <summary>给窗体上 Acrylic 毛玻璃底（ACCENT_ACRYLICBLURBEHIND，非公开 API，Win10 1809+ 稳定）：
         /// WebView2 透明区会露出它 → 条底半透明随背景变；窗体对鼠标仍是不透明窗，
         /// 点击全收、按钮不透明——镂空/Opacity 两条路的坑全避开。</summary>
@@ -267,6 +403,9 @@ namespace TaskbarHost
         /// 条挪副屏（游戏/全屏）时条带一起藏。0 = 关闭。</summary>
         public int TrayStripPx { get; set; } = 0;
 
+        /// <summary>蓝牙耳机名（配对设备名字包含匹配，如 "WH-1000"）。空 = 取第一个配对设备。</summary>
+        public string BtDeviceName { get; set; } = "";
+
         public bool IsLauncherMode => string.Equals(Mode, "launcher", StringComparison.OrdinalIgnoreCase);
 
         public static Config Load()
@@ -297,6 +436,7 @@ namespace TaskbarHost
                         if (map.ContainsKey("screenOffEnforceSeconds") && map["screenOffEnforceSeconds"] is int e && e >= 0) cfg.ScreenOffEnforceSeconds = e;
                         if (map.ContainsKey("screenOffLock") && map["screenOffLock"] is bool l) cfg.ScreenOffLock = l;
                         if (map.ContainsKey("trayStripPx") && map["trayStripPx"] is int tp && tp >= 0) cfg.TrayStripPx = tp;
+                        if (map.ContainsKey("btDeviceName") && map["btDeviceName"] is string bdn) cfg.BtDeviceName = bdn;
                     }
                     return cfg;
                 }

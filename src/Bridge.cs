@@ -90,6 +90,9 @@ namespace TaskbarHost
                 case "openAppPage": return OpenAppPage(Str(args, 0));
                 case "openTaskManager": return ShellOpen("taskmgr");
                 case "openBluetoothSettings": return ShellOpen("ms-settings:bluetooth");
+                case "btHeadsetStatus": return Native.BtHeadsetStatus(_ctx.Config.BtDeviceName);
+                case "toggleBtHeadset": return Native.ToggleBtHeadset(_ctx.Config.BtDeviceName);
+                case "btHeadsetMenu": return await BtHeadsetMenu();
                 case "showDesktopSubtitle": return await ShowDesktopSubtitle(Str(args, 0));
                 case "toggleTouchKeyboard": return ToggleTouchKeyboard();
                 case "sleepDisplay": return SleepDisplay();
@@ -344,6 +347,49 @@ namespace TaskbarHost
 
         /// <summary>把窗口的 exe 固定到任务栏快捷方式区：在 Quick Launch\User Pinned\TaskBar 建 .lnk。
         /// 已有指向同一 exe 的快捷方式时不重复建。</summary>
+        /// <summary>蓝牙键菜单：列出全部配对设备（已连的打勾），点哪台切哪台的连/断，选完才返回。</summary>
+        Task<object> BtHeadsetMenu()
+        {
+            if (_ctx.Bar == null || _ctx.Bar.IsDisposed)
+                return Task.FromResult<object>(new { success = false });
+            var tcs = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
+            BeginOnUi(_ctx.Bar, () =>
+            {
+                ContextMenuStrip menu = null;
+                try
+                {
+                    ulong sel = 0;
+                    var devices = Native.ListBtDevices();
+                    menu = new ContextMenuStrip();
+                    if (devices.Count == 0) { var none = menu.Items.Add("（没有配对设备）"); none.Enabled = false; }
+                    foreach (var d in devices)
+                    {
+                        var dd = d;
+                        var item = (ToolStripMenuItem)menu.Items.Add(dd.Name + (dd.Connected ? "（已连接）" : ""));
+                        item.Checked = dd.Connected;
+                        item.Click += (s, e) => sel = dd.Addr;
+                    }
+                    menu.Closed += (s, e) =>
+                    {
+                        try
+                        {
+                            if (sel != 0) { try { Native.ToggleBtDevice(sel); } catch { } }
+                            tcs.TrySetResult(new { success = true });
+                        }
+                        finally { _ctx.Bar?.BeginInvoke((Action)(() => { try { menu.Dispose(); } catch { } })); }
+                    };
+                    menu.Show(Cursor.Position);
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("蓝牙菜单失败", ex);
+                    menu?.Dispose();
+                    tcs.TrySetResult(new { success = false, message = ex.Message });
+                }
+            });
+            return tcs.Task;
+        }
+
         /// <summary>按 exe 路径启动一个新实例（窗口菜单「打开新窗口」）。路径合法性由 ShellOpen 兜。</summary>
         static object LaunchExePath(string exePath)
         {
