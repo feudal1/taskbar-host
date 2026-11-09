@@ -144,8 +144,12 @@ namespace TaskbarHost
             var b = Ctx.BarTargetScreenBounds();
             var h = Ctx.BarPhysicalHeight();
             int w = b.Width;
-            var strip = Ctx.Config.TrayStripPx;
-            if (strip > 0 && b == Native.PrimaryScreenBounds()) w -= strip;
+            if (Ctx.Config.TrayStripPx > 0 && b == Native.PrimaryScreenBounds())
+            {
+                // 实测宽没回来前先用配置值估，回来后右缘贴着真实托盘区走
+                var strip = Ctx.CurrentStripPx > 0 ? Ctx.CurrentStripPx : Ctx.Config.TrayStripPx;
+                w -= strip;
+            }
             return new Rectangle(b.X, b.Bottom - h, w, h);
         }
 

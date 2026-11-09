@@ -224,6 +224,9 @@ namespace TaskbarHost
                 return Math.Max(1, (int)Math.Round(Config.BarHeight * g.DpiX / 96f));
         }
 
+        /// <summary>当前原生托盘条带实测宽（0 = 没露条带/条在副屏）。TaskbarForm 据此给右端让位。</summary>
+        public int CurrentStripPx => _nativeTaskbar?.CurrentStripPx ?? 0;
+
         /// <summary>退出：接管过就恢复原生任务栏与工作区，停掉助手，结束程序。
         /// 恢复必须等完成再退（RestoreAsync 的 await 不回 UI 线程，这里阻塞等待不会死锁）：
         /// 以前 Restore 火后不管、立刻 Dispose 助手 + Exit，恢复 show 命令被掐死，

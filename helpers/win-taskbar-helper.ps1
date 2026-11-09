@@ -17,6 +17,8 @@ public static class WinTaskbarCtrl {
   [DllImport("user32.dll")]
   public static extern bool GetClientRect(IntPtr hWnd, out RECT rc);
   [DllImport("user32.dll")]
+  public static extern bool GetWindowRect(IntPtr hWnd, out RECT rc);
+  [DllImport("user32.dll")]
   public static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, bool redraw);
   [DllImport("gdi32.dll")]
   public static extern IntPtr CreateRectRgn(int left, int top, int right, int bottom);
@@ -26,6 +28,37 @@ public static class WinTaskbarCtrl {
   public static extern bool SystemParametersInfo(uint uiAction, uint uiParam, ref RECT pvParam, uint fWinIni);
   [StructLayout(LayoutKind.Sequential)]
   public struct RECT { public int left, top, right, bottom; }
+  /// <summary>自动宽度版 traystrip：量 TrayNotifyWnd 真实位置，条带刚好从图标区左边开始。</summary>
+  public static string ShowTrayStripAuto() {
+    try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { }
+    IntPtr h = FindWindow("Shell_TrayWnd", null);
+    if (h == IntPtr.Zero) return "none";
+    IntPtr after = IntPtr.Zero;
+    for (int i = 0; i < 8; i++) {
+      IntPtr s = FindWindowEx(IntPtr.Zero, after, "Shell_SecondaryTrayWnd", null);
+      if (s == IntPtr.Zero) break;
+      ShowWindow(s, 0);
+      after = s;
+    }
+    ShowWindow(h, 5);
+    RECT rc;
+    if (!GetClientRect(h, out rc)) return "none";
+    int w = rc.right - rc.left;
+    int ht = rc.bottom - rc.top;
+    if (w < 80 || ht < 8) return "none";
+    int trayPx = 640;
+    IntPtr tray = FindWindowEx(h, IntPtr.Zero, "TrayNotifyWnd", null);
+    if (tray != IntPtr.Zero) {
+      RECT tr, sr;
+      if (GetWindowRect(tray, out tr) && GetWindowRect(h, out sr) && tr.right > tr.left)
+        trayPx = (sr.right - tr.left) + 8; // 图标区左侧留点边距
+    }
+    if (trayPx < 160) trayPx = 160;
+    if (trayPx > w - 120) trayPx = w / 3;
+    IntPtr rgn = CreateRectRgn(w - trayPx, 0, w, ht);
+    if (SetWindowRgn(h, rgn, true) == 0) return "none";
+    return trayPx.ToString();
+  }
   public static string ShowTrayStrip(int trayPx) {
     try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { }
     IntPtr h = FindWindow("Shell_TrayWnd", null);
@@ -117,6 +150,7 @@ while ($true) {
   if ($line -eq '') { continue }
   try {
     if ($line -eq 'hide') { [WinTaskbarCtrl]::ClearRgn(); [void][WinTaskbarCtrl]::Apply(0); [Console]::Out.WriteLine('ok') }
+    elseif ($line -eq 'traystrip auto') { [Console]::Out.WriteLine([WinTaskbarCtrl]::ShowTrayStripAuto()) }
     elseif ($line.StartsWith('traystrip ')) { [Console]::Out.WriteLine([WinTaskbarCtrl]::ShowTrayStrip([int]$line.Substring(10))) }
     elseif ($line -eq 'show') { [Console]::Out.WriteLine([WinTaskbarCtrl]::ShowAll()) }
     elseif ($line -eq 'hidedwm') { [Console]::Out.WriteLine([WinTaskbarCtrl]::HideDwmNotify()) }
