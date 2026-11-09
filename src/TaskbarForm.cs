@@ -130,11 +130,11 @@ namespace TaskbarHost
         public TaskbarForm(AppContext ctx) : base(ctx, ctx.Config.Url, retryMs: 3000)
         {
             Bounds = ExpectedBounds();
-            // 半透明条：整窗 Opacity 透光（随桌面背景变，类似原生任务栏 Mica），
-            // 不用 TransparencyKey——透明像素不接收鼠标，点不中（2026-11-09 实测）。
+            // 全透明条：WebView2 透明底 + TransparencyKey 镂空 → 条底完全透、按钮不透明。
+            // 代价：非按钮的透明区点击穿透到桌面（镂空像素本来就不收鼠标，无法两全）。
             Web.DefaultBackgroundColor = Color.Transparent;
-            BackColor = Color.FromArgb(235, 239, 247);
-            Opacity = 0.85;
+            BackColor = Color.Magenta;
+            TransparencyKey = Color.Magenta;
         }
 
         /// <summary>条应在的位置：目标屏（平时主屏，游戏全屏时副屏）底部整宽，高 = 配置条高（物理像素）。
