@@ -94,6 +94,33 @@ namespace TaskbarHost
 
         const int DWMWA_CLOAKED = 14;
 
+        [DllImport("user32.dll")]
+        static extern int SetWindowCompositionAttribute(IntPtr hwnd, ref WindowCompositionAttributeData data);
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct WindowCompositionAttributeData { public int Attribute; public IntPtr Data; public int SizeOfData; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct AccentPolicy { public int AccentState; public int AccentFlags; public int GradientColor; public int AnimationId; }
+
+        /// <summary>给窗体上 Acrylic 毛玻璃底（ACCENT_ACRYLICBLURBEHIND，非公开 API，Win10 1809+ 稳定）：
+        /// WebView2 透明区会露出它 → 条底半透明随背景变；窗体对鼠标仍是不透明窗，
+        /// 点击全收、按钮不透明——镂空/Opacity 两条路的坑全避开。</summary>
+        public static void ApplyBlurBehind(IntPtr hwnd)
+        {
+            try
+            {
+                var accent = new AccentPolicy { AccentState = 4 /*ACRYLIC*/, AccentFlags = 0, GradientColor = 0x40FFFFFF };
+                var size = Marshal.SizeOf(accent);
+                var ptr = Marshal.AllocHGlobal(size);
+                Marshal.StructureToPtr(accent, ptr, false);
+                var data = new WindowCompositionAttributeData { Attribute = 19 /*WCA_ACCENT_POLICY*/, Data = ptr, SizeOfData = size };
+                SetWindowCompositionAttribute(hwnd, ref data);
+                Marshal.FreeHGlobal(ptr);
+            }
+            catch { /* 不支持就当普通不透明窗，页面底色兜底 */ }
+        }
+
         /// <summary>前台窗口是否全屏铺满主屏（游戏/全屏视频）。壳窗口（桌面/任务栏）、
         /// 本进程自己的窗体、被 cloaked 的 UWP 窗口都不算；最大化窗口因工作区留了任务栏位，
         /// 够不着屏幕底边，天然不误判。</summary>

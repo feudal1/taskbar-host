@@ -130,8 +130,11 @@ namespace TaskbarHost
         public TaskbarForm(AppContext ctx) : base(ctx, ctx.Config.Url, retryMs: 3000)
         {
             Bounds = ExpectedBounds();
-            // 不透明纯色底——透明方案（TransparencyKey 镂空/罩色）点击都有问题，先保证能用。
+            // Acrylic 毛玻璃条底：WebView2 透明区透出模糊背景（半透明随背景变），
+            // 窗体本身不透明 → 点击全收、按钮不透明。不支持时退回纯色底。
+            Web.DefaultBackgroundColor = Color.Transparent;
             BackColor = Color.FromArgb(233, 239, 247);
+            Native.ApplyBlurBehind(Handle);
         }
 
         /// <summary>条应在的位置：目标屏（平时主屏，游戏全屏时副屏）底部整宽，高 = 配置条高（物理像素）。
