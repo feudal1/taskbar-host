@@ -470,9 +470,12 @@ public static class WinAct {
     keep = (h, l) => {
       uint pid; string exe = ExeOf(h, out pid);
       if (!exe.Equals(exeName, StringComparison.OrdinalIgnoreCase)) return true;
-      if (GetWindowTextLength(h) <= 0) return true;
+      // 不要按标题过滤：QQ 收进托盘后主窗口（Chrome_WidgetWin_0）隐藏且无标题，
+      // 但面积最大——按面积挑它就是主面板（2026-11-09 实测 SW_SHOW 可唤醒）。
+      if ((GetWindowLong(h, -20) & 0x80) != 0) return true;
       RECT rc; if (!GetWindowRect(h, out rc)) return true;
       int area = Math.Abs((rc.right - rc.left) * (rc.bottom - rc.top));
+      if (area < 6400) return true;
       if (IsWindowVisible(h)) { if (area >= bestVis) { visible = h; bestVis = area; } }
       else if (area >= bestHid) { hidden = h; bestHid = area; }
       return true;

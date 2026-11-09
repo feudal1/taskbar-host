@@ -58,6 +58,9 @@ namespace TaskbarHost
         static int Num(object[] args, int i) =>
             args.Length > i && int.TryParse(args[i]?.ToString(), out var n) ? n : 0;
 
+        static bool Bool(object[] args, int i) =>
+            args.Length > i && args[i] is bool b && b;
+
         async Task<object> Invoke(string method, object[] args)
         {
             var win = _ctx.WindowHelper;
@@ -69,6 +72,8 @@ namespace TaskbarHost
                 case "listOpenWindows": return await ListOpenWindows();
                 case "toggleOpenWindow": return await ToggleOpenWindow(Str(args, 0));
                 case "closeOpenWindow": return await CloseOpenWindow(Str(args, 0));
+                case "openWindowMenu": return await OpenWindowMenu(Bool(args, 0));
+                case "pinTaskbarShortcut": return PinTaskbarShortcut(Str(args, 0));
                 case "listTrayIcons": return await ListTrayIcons();
                 case "clickTrayIcon": return await ClickTrayIcon(Str(args, 0));
                 case "trayIconMenu": return await TrayIconMenu();
@@ -82,6 +87,7 @@ namespace TaskbarHost
                 case "toggleActivityPopup": return ToggleActivityPopup();
                 case "openAppPage": return OpenAppPage(Str(args, 0));
                 case "openTaskManager": return ShellOpen("taskmgr");
+                case "openBluetoothSettings": return ShellOpen("ms-settings:bluetooth");
                 case "showDesktopSubtitle": return await ShowDesktopSubtitle(Str(args, 0));
                 case "toggleTouchKeyboard": return ToggleTouchKeyboard();
                 case "sleepDisplay": return SleepDisplay();
@@ -253,7 +259,7 @@ namespace TaskbarHost
                 var title = string.Join("\t", parts, 3, parts.Length - 3);
                 var icon = FileIconDataUrl(exePath);
                 var active = !minimized && _ctx.LastExternalForegroundHwnd == hwnd.ToString();
-                rows.Add(new { hwnd = hwnd.ToString(), title, minimized, active, iconDataUrl = icon });
+                rows.Add(new { hwnd = hwnd.ToString(), title, minimized, active, exePath, iconDataUrl = icon });
             }
             return rows;
         }
@@ -293,6 +299,78 @@ namespace TaskbarHost
             if (reply != "ok")
                 return new { success = false, message = reply == "err no window" ? "窗口已关闭" : string.IsNullOrEmpty(reply) ? "关闭窗口失败" : reply };
             return new { success = true, message = "" };
+        }
+
+        /// <summary>窗口按钮右键菜单：原生弹「固定在任务栏 / 关闭窗口」，返回用户选的动作（取消为空串）。
+        /// canPin=false 时「固定在任务栏」置灰（窗口没有可固定的 exe 路径）。菜单出现在鼠标位置。</summary>
+        Task<object> OpenWindowMenu(bool canPin)
+        {
+            if (_ctx.Bar == null || _ctx.Bar.IsDisposed)
+                return Task.FromResult<object>(new { success = false, message = "没有任务栏窗体", action = "" });
+            var tcs = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
+            BeginOnUi(_ctx.Bar, () =>
+            {
+                ContextMenuStrip menu = null;
+                try
+                {
+                    var chosen = "";
+                    menu = new ContextMenuStrip();
+                    var pinItem = menu.Items.Add("固定在任务栏", null, (s, e) => chosen = "pin");
+                    pinItem.Enabled = canPin;
+                    menu.Items.Add("关闭窗口", null, (s, e) => chosen = "close");
+                    menu.Closed += (s, e) =>
+                    {
+                        try { tcs.TrySetResult(new { success = true, message = "", action = chosen }); }
+                        // 菜单关闭后 ModalMenuFilter 处理激活变化还会碰它，立刻 Dispose 会抛
+                        // ObjectDisposedException 把进程带走（2026-11-09 实测）。延一轮消息泵再释放。
+                        finally { _ctx.Bar?.BeginInvoke((Action)(() => { try { menu.Dispose(); } catch { } })); }
+                    };
+                    // 无参 Show() 落在屏幕左上角，必须显式给鼠标位置（2026-11-09 实测）
+                    menu.Show(Cursor.Position);
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("窗口菜单失败", ex);
+                    menu?.Dispose();
+                    tcs.TrySetResult(new { success = false, message = ex.Message, action = "" });
+                }
+            });
+            return tcs.Task;
+        }
+
+        /// <summary>把窗口的 exe 固定到任务栏快捷方式区：在 Quick Launch\User Pinned\TaskBar 建 .lnk。
+        /// 已有指向同一 exe 的快捷方式时不重复建。</summary>
+        static object PinTaskbarShortcut(string exePath)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
+                    return new { success = false, message = "找不到这个窗口的程序文件" };
+                var dir = PinnedDir();
+                Directory.CreateDirectory(dir);
+                foreach (var existing in Directory.GetFiles(dir, "*.lnk"))
+                {
+                    if (LnkTarget(existing).Equals(exePath, StringComparison.OrdinalIgnoreCase))
+                        return new { success = false, message = Path.GetFileNameWithoutExtension(existing) + " 已经固定过了" };
+                }
+                var name = Path.GetFileNameWithoutExtension(exePath);
+                var lnkPath = Path.Combine(dir, name + ".lnk");
+                var t = Type.GetTypeFromProgID("WScript.Shell");
+                dynamic wsh = Activator.CreateInstance(t);
+                try
+                {
+                    dynamic lnk = wsh.CreateShortcut(lnkPath);
+                    lnk.TargetPath = exePath;
+                    lnk.Save();
+                }
+                finally { System.Runtime.InteropServices.Marshal.ReleaseComObject(wsh); }
+                Log.Info("已固定任务栏快捷方式 " + lnkPath);
+                return new { success = true, message = "" };
+            }
+            catch (Exception ex)
+            {
+                return new { success = false, message = ex.Message };
+            }
         }
 
         // ---------- 托盘图标 ----------
@@ -347,9 +425,10 @@ namespace TaskbarHost
                     menu.Closed += (s, e) =>
                     {
                         try { tcs.TrySetResult(new { success = true, message = "", action = chosen }); }
-                        finally { menu.Dispose(); }
+                        // 同 OpenWindowMenu：立刻 Dispose 会让 ModalMenuFilter 的激活处理崩进程，延一轮再释放
+                        finally { _ctx.Bar?.BeginInvoke((Action)(() => { try { menu.Dispose(); } catch { } })); }
                     };
-                    menu.Show();
+                    menu.Show(Cursor.Position);
                 }
                 catch (Exception ex)
                 {

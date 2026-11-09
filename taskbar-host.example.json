@@ -1,6 +1,6 @@
 {
   "url": "http://localhost:5173/?shell=taskbar",
-  "barHeight": 40,
+  "barHeight": 52,
   "subtitleScript": "..\\desktop_subtitle.py",
   "mode": "bar",
   "takeOverSystemTaskbar": true,

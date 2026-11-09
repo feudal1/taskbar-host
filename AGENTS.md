@@ -16,4 +16,7 @@
 - 游戏/全屏挪副屏（2026-11-03，`fullscreenToSecondary` 默认开）：`_gameWatch` 每秒轮询两个信号，任一命中翻转 → 条挪副屏（`BarTargetScreenBounds()`：`ScreenBounds()` 实时枚举取第一块非主屏，没有副屏留主屏），全退 → 回主屏。① 游戏进程在跑：`gameProcesses` 名单（默认 GTA5（传承版）/GTA5_Enhanced/FiveM/left4dead2/MonsterHunterWorld，exe 名大小写不敏感，窗口化/切出桌面也算，空数组=关掉这条路）；② 前台全屏：`Native.ForegroundFullscreenOnPrimary()` 纯 P/Invoke（前台 rect 盖满主屏 = 游戏/全屏视频；Progman/WorkerW/Shell_TrayWnd、自己进程、cloaked UWP 不算；最大化窗口因工作区离底 48px 天然不误判；进程命中时不再问全屏）。音量/菜单/活跃度三个弹窗构造时按 `BarTargetScreenBounds()` 定位，跟着条所在屏走。远控全屏/全屏视频也会触发，属预期。
 - 工作区：助手 `setworkarea`（SPIF_SENDCHANGE）回 ok 但会被原生任务栏 appbar 的 48 保留区立刻盖回，实际工作区 = 原生默认（最大化窗口离底 48，我们 40 高的条放得下）。**别加工作区自愈巡检**——争不过系统，只会每轮刷日志（2026-11-02 试过已删）。
 - 退出恢复工作区：接管时记原生工作区相对屏幕四边的缩进，退出时套到**当前**屏幕（换过分辨率也对）；启动时标记文件 `native-taskbar-hidden.txt` 还在 = 上一个实例没恢复就被杀，存底不可信，底边按 Win11 默认 48。改代码要重新 build 时先停掉在跑的实例（DLL 被锁），可先用临时 `-out` 跑一遍 csc 确认能编译再停。
+- ContextMenuStrip 右键菜单两个坑（2026-11-09 实测）：① `menu.Closed` 里立刻 `Dispose()` 会崩进程——
+  ModalMenuFilter 在随后的激活变化处理里还会碰它，ObjectDisposedException 直接带走进程；延一轮消息泵
+  `Bar.BeginInvoke(() => menu.Dispose())` 再释放。② 无参 `menu.Show()` 落在屏幕左上角，必须 `menu.Show(Cursor.Position)`。
 - 一键熄屏（2026-11-04 重做）：`Native.TurnOffMonitors()` 广播 `SC_MONITORPOWER` 只灭一次，应用重新点亮或周期性合成输入（手柄摇杆漂移等）会把屏再亮。所以 `Bridge.SleepDisplay` 灭屏后起一个保持巡检（`screenOffEnforceSeconds`，默认 300s）：每秒查 `GetLastInputInfo`，**空闲毫秒 + 熄屏时基线 < 已流逝时间 = 出现过新输入（用户回来了）→ 立刻停手**；否则把再亮的屏按回去，到点停。合成输入没法和真人区分，息屏时别开会注入输入的东西。`screenOffLock`（默认 false）熄屏同时 `LockWorkStation`；旧的「广播启动屏保」已删——没配屏保是无效动作，配了反而会启动屏保把刚灭的屏点亮。
