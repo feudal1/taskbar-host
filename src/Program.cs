@@ -86,7 +86,9 @@ namespace TaskbarHost
             if (Config.TakeOverSystemTaskbar)
             {
                 _nativeTaskbar.TakeOver();
-                _rehideTimer = new System.Threading.Timer(_ => _nativeTaskbar.RehideIfNeeded(), null, 5000, 5000);
+                // 5 分钟补藏：原来 5 秒一轮的 traystrip/hide 会把 ShowWindow+SetWindowRgn
+                // 高频打到原生任务栏上；放宽到 5 分钟，Win+D/系统请回原生任务栏最迟 5 分钟收掉。
+                _rehideTimer = new System.Threading.Timer(_ => _nativeTaskbar.RehideIfNeeded(), null, 300000, 300000);
             }
             // 远程桌面换分辨率/重连/解锁：条和工作区都按当前屏幕重摆（否则条停在旧分辨率的位置）
             try

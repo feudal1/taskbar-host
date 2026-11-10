@@ -11,7 +11,7 @@ namespace TaskbarHost
     /// <summary>
     /// 原生 Windows 任务栏的接管与恢复，命令与 Electron 端一致：
     /// getworkarea 存底 → hide → setworkarea(主屏物理区域减去任务栏条高) → hidedwm，
-    /// 5 秒补 hide（Win+D 会把原生任务栏请回来），退出时 setworkarea 回存 + show。
+    /// 5 分钟补 hide（Win+D 会把原生任务栏请回来），退出时 setworkarea 回存 + show。
     /// 远程桌面换分辨率：RetakeOver 按当前屏幕补藏 + 重设工作区；退出回存用接管时的四边缩进套到当前屏幕。
     /// </summary>
     public class NativeTaskbar
