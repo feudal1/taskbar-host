@@ -112,12 +112,18 @@ namespace TaskbarHost
         }
 
         /// <summary>游戏进程在跑（名单命中，窗口化/切出桌面也算）或前台全屏铺满主屏 → 条挪副屏；
-        /// 都没有 → 回主屏。只在状态翻转时动手，1 秒轮询，不过助手进程。</summary>
+        /// 都没有 → 回主屏。只在状态翻转时动手，1 秒轮询，不过助手进程。
+        /// 前台全屏信号要连续 3 秒才算：截图遮罩（Snipping）之类一闪而过的全屏不挪条——
+        /// 它会把条在 1-2 秒内搬个来回，还顺路把原生任务栏的隐藏/显示折腾一遍。</summary>
+        const int FullscreenEnterTicks = 3;
+        int _fullscreenStreak;
+
         void WatchGameOrFullscreen()
         {
             var games = GameProcessesRunning();
             bool fullscreenNow = games.Count == 0 && Native.ForegroundFullscreenOnPrimary(); // 进程命中就不必再问全屏
-            bool now = games.Count > 0 || fullscreenNow;
+            _fullscreenStreak = fullscreenNow ? _fullscreenStreak + 1 : 0;
+            bool now = games.Count > 0 || _fullscreenStreak >= FullscreenEnterTicks;
             if (now == _gameMode) return;
             _gameMode = now;
             if (now)

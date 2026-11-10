@@ -25,6 +25,7 @@ namespace TaskbarHost
         string _lastAppliedKey = "";
         volatile bool _active; // 接管成功后 true，恢复时 false
         DateTime _lastRetakeAt = DateTime.MinValue; // 显示变化触发的重设（5 秒节流）
+        int _retakeQueued; // 节流命中的补跑只排一个
 
         public NativeTaskbar(HelperProcess helper) { _helper = helper; }
 
@@ -90,14 +91,35 @@ namespace TaskbarHost
         }
 
         /// <summary>屏幕变了（远程桌面换分辨率/重连）：按当前屏幕重设工作区，原生任务栏被系统请回来就补藏。
-        /// 5 秒节流；fire-and-forget。</summary>
+        /// 5 秒节流，但命中节流不丢——排一个节流窗口后的补跑取最后一刻状态：
+        /// 截图遮罩这类一闪而过的全屏会让条 1-2 秒内「挪副屏→回主屏」，回主屏的恢复被节流吞掉
+        /// 的话 traystrip 就留在隐藏态（右下角条带没了，要等下个补藏巡检）。fire-and-forget。</summary>
         public void RetakeOver()
         {
             if (!_active) return;
             var now = DateTime.UtcNow;
-            if ((now - _lastRetakeAt).TotalSeconds < 5) return;
-            _lastRetakeAt = now;
-            _ = RetakeOverAsync();
+            var wait = 5000 - (now - _lastRetakeAt).TotalMilliseconds;
+            if (wait <= 0)
+            {
+                _lastRetakeAt = now;
+                _ = RetakeOverAsync();
+                return;
+            }
+            if (System.Threading.Interlocked.Exchange(ref _retakeQueued, 1) == 1) return;
+            _ = DelayedRetakeAsync(wait);
+        }
+
+        async Task DelayedRetakeAsync(double waitMs)
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(waitMs + 300)).ConfigureAwait(false);
+                if (!_active) return;
+                _lastRetakeAt = DateTime.UtcNow;
+                await RetakeOverAsync().ConfigureAwait(false);
+            }
+            catch { }
+            finally { System.Threading.Volatile.Write(ref _retakeQueued, 0); }
         }
 
         async Task RetakeOverAsync()
