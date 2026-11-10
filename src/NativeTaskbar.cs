@@ -31,6 +31,12 @@ namespace TaskbarHost
         /// <summary>条带当前实际宽度（traystrip auto 量出来的托盘区宽，0 = 没露条带）。
         /// TaskbarForm.ExpectedBounds 按它给条带让位——托盘图标增减条带宽跟着变。</summary>
         public volatile int CurrentStripPx;
+        /// <summary>实测宽死区（px）：托盘布局回流会让 auto 量出来的宽按一条图标列（48px）来回抖，
+        /// 直接采用 → 条宽跟着反复变 → Relayout 每轮都判「挪了」→ RetakeOver 强设工作区广播
+        /// WM_SETTINGCHANGE，死循环且把最大化窗口（Edge 等）反复重排到掉 maximized。
+        /// 小变化要连续两次读到同一新值才采用；≥死区的变化当真实增减直接采用。</summary>
+        const int StripDeadbandPx = 96;
+        int _lastStripMeasured;
 
         /// <summary>接管状态下原生任务栏该有的样子：条带开着且条在主屏 → traystrip auto（量 TrayNotifyWnd
         /// 实际位置裁成右端托盘条带常显），否则 → hide（整片藏，含副屏）。
@@ -43,11 +49,15 @@ namespace TaskbarHost
             return "hide";
         }
 
-        /// <summary>发 StripOrHide 并把条带实测宽记到 CurrentStripPx（hide/none/失败 → 0）。</summary>
+        /// <summary>发 StripOrHide 并把条带实测宽记到 CurrentStripPx（hide/none/失败 → 0），按死区+重复确认防抖。</summary>
         async Task ApplyStripOrHide()
         {
             var reply = await _helper.SendLineAsync(StripOrHide());
-            CurrentStripPx = int.TryParse(reply, out var px) ? px : 0;
+            var px = int.TryParse(reply, out var v) ? v : 0;
+            if (px != CurrentStripPx
+                && (px == _lastStripMeasured || Math.Abs(px - CurrentStripPx) >= StripDeadbandPx))
+                CurrentStripPx = px;
+            _lastStripMeasured = px;
         }
 
         int BarPhysicalPx()
