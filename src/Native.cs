@@ -419,6 +419,48 @@ namespace TaskbarHost
         /// 且屏保一旦启动会立刻把刚关掉的显示器再点亮，改成需要锁定时直接 LockWorkStation。</summary>
         public static bool LockNow() => LockWorkStation();
 
+        // ---------- 熄屏保持：输入钩子 + 显示器电源通知 + 防睡 ----------
+
+        public delegate IntPtr HookProc(int nCode, IntPtr wParam, IntPtr lParam);
+
+        public const int WH_KEYBOARD_LL = 13;
+        public const int WH_MOUSE_LL = 14;
+        public const uint LLKHF_INJECTED = 0x10; // KBDLLHOOKSTRUCT.flags：SendInput 注入的按键
+        public const uint LLMHF_INJECTED = 0x01; // MSLLHOOKSTRUCT.flags：SendInput 注入的鼠标
+        public const int WM_KEYDOWN = 0x0100, WM_SYSKEYDOWN = 0x0104;
+        public const int WM_MOUSEMOVE = 0x0200, WM_LBUTTONDOWN = 0x0201, WM_RBUTTONDOWN = 0x0204,
+            WM_MBUTTONDOWN = 0x0207, WM_MOUSEWHEEL = 0x020A, WM_XBUTTONDOWN = 0x020B, WM_MOUSEHWHEEL = 0x020E;
+        public const int WM_POWERBROADCAST = 0x0218;
+        public const int PBT_POWERSETTINGCHANGE = 0x8013;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct KBDLLHOOKSTRUCT { public uint vkCode, scanCode, flags, time; public IntPtr dwExtraInfo; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct POINT { public int X, Y; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MSLLHOOKSTRUCT { public POINT pt; public uint mouseData, flags, time; public IntPtr dwExtraInfo; }
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern IntPtr SetWindowsHookEx(int idHook, HookProc lpfn, IntPtr hMod, uint dwThreadId);
+        [DllImport("user32.dll")] public static extern bool UnhookWindowsHookEx(IntPtr hhk);
+        [DllImport("user32.dll")] public static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr GetModuleHandle(string lpModuleName);
+
+        /// <summary>显示器物理电源状态变化通知（亮/灭/变暗）。RegisterPowerSettingNotification 用。</summary>
+        public static Guid GUID_MONITOR_POWER_ON = new Guid("02731015-4510-4526-99e6-e5a17ebd1aea");
+
+        /// <summary>WM_POWERBROADCAST + PBT_POWERSETTINGCHANGE 的 lParam 头部：GUID(16) + 数据长度(4) + 数据。</summary>
+        [StructLayout(LayoutKind.Sequential)]
+        public struct POWERBROADCAST_SETTING { public Guid PowerSetting; public uint DataLength; public byte Data; }
+
+        [DllImport("user32.dll")] public static extern IntPtr RegisterPowerSettingNotification(IntPtr hWnd, ref Guid powerSettingGuid, uint flags);
+        [DllImport("user32.dll")] public static extern bool UnregisterPowerSettingNotification(IntPtr handle);
+
+        [DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint esFlags);
+        public const uint ES_CONTINUOUS = 0x80000000, ES_SYSTEM_REQUIRED = 0x00000001;
+
         // ---------- 触摸键盘：ITipInvocation.Toggle ----------
 
         [ComImport, Guid("4ce576fa-83dc-4F88-951c-9d0782b4e376")]
@@ -473,8 +515,8 @@ namespace TaskbarHost
         /// <summary>游戏进程名单（exe 名，大小写不敏感，可带 .exe）：任一在跑条就挪副屏（窗口化/切出桌面也算），全退回主屏。空数组 = 只按全屏判断。</summary>
         public string[] GameProcesses { get; set; } =
             { "GTA5.exe", "GTA5_Enhanced.exe", "FiveM.exe", "left4dead2.exe", "MonsterHunterWorld.exe" };
-        /// <summary>一键熄屏后的保持秒数：期间没有新的鼠标/键盘输入，就把被应用或输入再点亮的屏反复按回去；0 = 只灭一次不保持。</summary>
-        public int ScreenOffEnforceSeconds { get; set; } = 300;
+        /// <summary>熄屏保持时长：-1 = 直到真实输入为止（默认）；0 = 只灭一次不保持；>0 = 到点撤岗。</summary>
+        public int ScreenOffEnforceSeconds { get; set; } = -1;
         /// <summary>一键熄屏同时锁定工作站（Win+L 等效）。屏会灭，回来要解锁。</summary>
         public bool ScreenOffLock { get; set; } = false;
         /// <summary>原生托盘条带（物理像素）：>0 时接管状态不整片藏 Shell_TrayWnd，裁成右边 N px 常显——
@@ -512,7 +554,7 @@ namespace TaskbarHost
                                 if (a is string gs && gs.Trim().Length > 0) names.Add(gs.Trim());
                             if (names.Count > 0) cfg.GameProcesses = names.ToArray();
                         }
-                        if (map.ContainsKey("screenOffEnforceSeconds") && map["screenOffEnforceSeconds"] is int e && e >= 0) cfg.ScreenOffEnforceSeconds = e;
+                        if (map.ContainsKey("screenOffEnforceSeconds") && map["screenOffEnforceSeconds"] is int e && e >= -1) cfg.ScreenOffEnforceSeconds = e;
                         if (map.ContainsKey("screenOffLock") && map["screenOffLock"] is bool l) cfg.ScreenOffLock = l;
                         if (map.ContainsKey("trayStripPx") && map["trayStripPx"] is int tp && tp >= 0) cfg.TrayStripPx = tp;
                         if (map.ContainsKey("btDeviceName") && map["btDeviceName"] is string bdn) cfg.BtDeviceName = bdn;

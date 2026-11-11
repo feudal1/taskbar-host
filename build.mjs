@@ -66,7 +66,7 @@ const args = [
   "-out:" + outExe,
   ...frameworkRefs,
   `-r:${coreDll}`, `-r:${winformsDll}`,
-  ...["Program.cs", "Native.cs", "HelperProcess.cs", "NativeTaskbar.cs", "TaskbarForm.cs", "TaskbarDialogForm.cs", "Bridge.cs", "Shim.cs", "TrayIconController.cs"]
+  ...["Program.cs", "Native.cs", "HelperProcess.cs", "NativeTaskbar.cs", "TaskbarForm.cs", "TaskbarDialogForm.cs", "Bridge.cs", "ScreenOffKeeper.cs", "Shim.cs", "TrayIconController.cs"]
     .map((f) => join(srcDir, f)),
 ];
 execFileSync(cscExe, args, { stdio: "inherit" });
