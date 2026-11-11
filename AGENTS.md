@@ -2,6 +2,9 @@
 
 - 仓库职责：C# WinForms + WebView2 桌面任务栏宿主，页面是 ts-assistant 的 `http://localhost:5173/?shell=taskbar`
   （`src/DesktopTaskbar.tsx`），原生能力（隐藏系统任务栏/工作区、窗口列表、托盘、音量、电量）走 `helpers/*.ps1`。
+- **`extract-helpers.mjs` 已不能直接跑**：helpers 下的 ps1 领先 ts-assistant `electron/main.ts`
+  （2026-11-09 的 TrayToolbarDblClick / NotifyExeOf / nkill / FindExeWindow 改进只进了 ps1，没回写 main.ts），
+  regen 会把这些弄丢。改窗口/托盘行为直接改 `helpers/*.ps1`，同步把同样改动写进 main.ts 里对应字符串。
 - 构建：`node build.mjs`（Roslyn csc + WebView2 net462 DLL 首次自动下载到 `tools/`，无需 dotnet SDK）。
   产物 `TaskbarHost.exe` 已 gitignore，**改完源码必须重新 build，开机脚本只认编译好的 exe**。
 - 配置 `taskbar-host.json`（exe 旁边，gitignore；样例 `taskbar-host.example.json`）：

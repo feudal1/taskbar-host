@@ -122,7 +122,9 @@ public static class WinAct {
     return path.Length == 0 ? "" : System.IO.Path.GetFileName(path);
   }
   public static bool IsTaskButton(IntPtr hWnd, uint selfPid) {
-    if (!IsWindowVisible(hWnd) && !IsIconic(hWnd)) return false;
+    // 正常最小化的窗口仍带 WS_VISIBLE（IsWindowVisible=true）；!visible 只命中被应用
+    // 藏进托盘的窗（关到托盘：先最小化再隐藏）——它们在原生任务栏也没有按钮。
+    if (!IsWindowVisible(hWnd)) return false;
     if ((GetWindowLong(hWnd, -20) & 0x80) != 0) return false;
     int cloaked; DwmGetWindowAttribute(hWnd, 14, out cloaked, 4); if (cloaked != 0 && !IsIconic(hWnd)) return false;
     RECT rc; if (!GetWindowRect(hWnd, out rc)) return false;
@@ -156,7 +158,7 @@ public static class WinAct {
     return list.Count == 0 ? "none" : string.Join("\u001e", list.ToArray());
   }
   public static bool IsUsable(IntPtr hWnd, string exe) {
-    if (!IsWindowVisible(hWnd) && !IsIconic(hWnd)) return false;
+    if (!IsWindowVisible(hWnd)) return false;
     if ((GetWindowLong(hWnd, -20) & 0x80) != 0) return false;
     int cloaked; DwmGetWindowAttribute(hWnd, 14, out cloaked, 4); if (cloaked != 0 && !IsIconic(hWnd)) return false;
     RECT rc; if (!GetWindowRect(hWnd, out rc)) return false;

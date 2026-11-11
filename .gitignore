@@ -1,5 +1,6 @@
 tools/
 TaskbarHost.exe
+*_TaskbarHost.exe
 WebView2Loader.dll
 taskbar-host.json
 *.log
