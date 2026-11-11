@@ -340,8 +340,11 @@ namespace TaskbarHost
                 if (name == "Progman" || name == "WorkerW" || name == "Shell_TrayWnd"
                     || name == "Shell_SecondaryTrayWnd" || name == "Dwm") return true;
                 if (!GetWindowRect(h, out RECT r)) return true;
-                if (r.Left >= b.Right || r.Right <= b.Left || r.Top >= b.Bottom || r.Bottom <= b.Top)
-                    return true; // 不在这块屏上
+                // 归属按窗口中心点：跨屏窗（中心在副屏、边缘探进主屏几像素）不算主屏的窗，
+                // 否则点它时它成了全局最前，会被当成主屏最靠前窗误判「没盖住」。
+                int cx = (r.Left + r.Right) / 2, cy = (r.Top + r.Bottom) / 2;
+                if (cx < b.Left || cx >= b.Right || cy < b.Top || cy >= b.Bottom)
+                    return true; // 主窗面不在这块屏上
                 covered = (GetWindowLong(h, GWL_STYLE) & WS_CAPTION) == 0
                     && r.Left <= b.Left && r.Top <= b.Top && r.Right >= b.Right && r.Bottom >= b.Bottom;
                 return false; // 该屏最靠前的窗已定，停
