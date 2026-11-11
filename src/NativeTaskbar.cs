@@ -45,6 +45,7 @@ namespace TaskbarHost
         string StripOrHide()
         {
             if (AppContext.Current.Config.TrayStripPx > 0
+                && !AppContext.Current.BarSuppressed // 全屏盖住所有屏时连托盘条带也藏，别露在视频上
                 && AppContext.Current.BarTargetScreenBounds() == Native.PrimaryScreenBounds())
                 return "traystrip auto";
             return "hide";
@@ -78,12 +79,14 @@ namespace TaskbarHost
                 var saved = await _helper.SendLineAsync("getworkarea");
                 _savedWorkArea = ParseRect(saved);
                 _savedInsets = WorkAreaInsets(_savedWorkArea, staleMark);
-                await ApplyStripOrHide();
                 await ApplyCustomWorkArea();
+                await ApplyStripOrHide();
                 _ = _helper.SendLineAsync("hidedwm");
                 File.WriteAllText(HelperPaths.NativeTaskbarHiddenMark,
                     DateTimeOffset.Now.ToUnixTimeSeconds().ToString(), Encoding.ASCII);
                 _active = true;
+                await Task.Delay(1200); // setworkarea 广播可能异步唤醒原生任务栏，延迟补藏
+                await ApplyStripOrHide();
                 Log.Info($"原生任务栏已接管 workArea={_lastAppliedKey} 原生缩进={InsetsKey(_savedInsets)}"
                          + (staleMark ? "（上次没恢复，按默认条高）" : ""));
             }
@@ -126,9 +129,13 @@ namespace TaskbarHost
         {
             try
             {
-                await ApplyStripOrHide().ConfigureAwait(false);
+                // 先重设工作区再藏任务栏：setworkarea 的 WM_SETTINGCHANGE 广播会让
+                // explorer 把副屏任务栏请回来，先广播后藏才盖得住；再补一发延迟重藏挡异步回弹。
                 await ApplyCustomWorkArea(force: true).ConfigureAwait(false);
+                await ApplyStripOrHide().ConfigureAwait(false);
                 Log.Info($"显示变化后工作区已重设 workArea={_lastAppliedKey}");
+                await Task.Delay(1200).ConfigureAwait(false);
+                if (_active) await ApplyStripOrHide().ConfigureAwait(false);
             }
             catch (Exception ex) { Log.Warn("重设工作区失败", ex); }
         }

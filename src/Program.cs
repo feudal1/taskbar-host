@@ -116,24 +116,42 @@ namespace TaskbarHost
         /// 前台全屏信号要连续 3 秒才算：截图遮罩（Snipping）之类一闪而过的全屏不挪条——
         /// 它会把条在 1-2 秒内搬个来回，还顺路把原生任务栏的隐藏/显示折腾一遍。</summary>
         const int FullscreenEnterTicks = 3;
+        const int FullscreenExitTicks = 3; // 退出同样要连续未命中才回：单次抖动不把条弹回全屏内容上
         int _fullscreenStreak;
+        int _fullscreenMissStreak;
+        volatile bool _barSuppressed; // 每块屏都被全屏盖住 → 条整体隐藏
+        public bool BarSuppressed => _barSuppressed;
 
         void WatchGameOrFullscreen()
         {
             var games = GameProcessesRunning();
-            bool fullscreenNow = games.Count == 0 && Native.ForegroundFullscreenOnPrimary(); // 进程命中就不必再问全屏
-            _fullscreenStreak = fullscreenNow ? _fullscreenStreak + 1 : 0;
-            bool now = games.Count > 0 || _fullscreenStreak >= FullscreenEnterTicks;
-            if (now == _gameMode) return;
-            _gameMode = now;
+            // 看「主屏最靠前的窗是否铺满全屏」，不看前台：去副屏点窗时前台变了，
+            // 但主屏全屏视频还在放——按前台判会立刻把条弹回去盖视频。
+            bool coveredNow = games.Count == 0 && Native.FullscreenWindowOnPrimary();
+            if (coveredNow) { _fullscreenStreak++; _fullscreenMissStreak = 0; }
+            else { _fullscreenMissStreak++; _fullscreenStreak = 0; }
+            bool now = games.Count > 0
+                || (_gameMode ? _fullscreenMissStreak < FullscreenExitTicks
+                              : _fullscreenStreak >= FullscreenEnterTicks);
+            bool suppress = false;
             if (now)
             {
-                var why = games.Count > 0 ? "游戏进程 " + string.Join("/", games) : "前台全屏开启（游戏/全屏视频）";
-                if (games.Count > 0 && fullscreenNow) why += " + 前台全屏";
-                Log.Info(why + " → 条挪副屏");
+                suppress = true;
+                foreach (var s in Native.ScreenBounds())
+                    if (!Native.ScreenCoveredByFullscreen(s.Bounds)) { suppress = false; break; }
             }
-            else
-                Log.Info("游戏退出且前台非全屏 → 条回主屏");
+            if (now == _gameMode && suppress == _barSuppressed) return;
+            bool entered = now && !_gameMode;
+            _gameMode = now;
+            _barSuppressed = suppress;
+            if (entered)
+            {
+                var why = games.Count > 0 ? "游戏进程 " + string.Join("/", games) : "主屏全屏窗（游戏/全屏视频）";
+                if (games.Count > 0 && coveredNow) why += " + 全屏窗";
+                Log.Info(why + (suppress ? " → 所有屏都被盖，条隐藏" : " → 条挪副屏"));
+            }
+            else if (!now) Log.Info("全屏窗消失且游戏退出 → 条回主屏");
+            else Log.Info(suppress ? "副屏也被全屏盖住 → 条隐藏" : "有可放的屏 → 条恢复显示");
             OnUi(() => Relayout(displayChanged: false));
         }
 
@@ -170,7 +188,7 @@ namespace TaskbarHost
             var screens = Native.ScreenBounds();
             if (_gameMode)
                 foreach (var s in screens)
-                    if (!s.Primary) return s.Bounds;
+                    if (!s.Primary && !Native.ScreenCoveredByFullscreen(s.Bounds)) return s.Bounds;
             foreach (var s in screens)
                 if (s.Primary) return s.Bounds;
             return Native.PrimaryScreenBounds(); // 枚举失败兜底
@@ -189,6 +207,13 @@ namespace TaskbarHost
         void Relayout(bool displayChanged)
         {
             if (Bar == null || Bar.IsDisposed) return;
+            if (_barSuppressed)
+            {
+                if (Bar.Visible) Bar.Hide();
+                _nativeTaskbar?.RetakeOver(); // 抑制态连原生副屏任务栏也要藏（StripOrHide 会回 hide）
+                return;
+            }
+            if (!Bar.Visible) Bar.Show();
             var moved = Bar.Relayout();
             if ((displayChanged || moved) && Config.TakeOverSystemTaskbar) _nativeTaskbar?.RetakeOver();
         }

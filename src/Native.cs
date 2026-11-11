@@ -310,6 +310,53 @@ namespace TaskbarHost
             return false;
         }
 
+        delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+        [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+        [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
+        [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
+        const int GWL_STYLE = -16;
+        const int WS_CAPTION = 0x00C00000; // WS_BORDER|WS_DLGFRAME：有标题栏的正常窗都带，
+                                           // Edge 全屏视频/游戏全屏没有（最大化窗有）
+
+        /// <summary>屏上 Z 序最靠前的正经窗口是否铺满整屏（全屏视频/游戏）。看的是落在该屏的
+        /// 第一扇窗而不是前台：焦点挪去副屏时主屏的全屏窗仍是主屏最靠前 → 仍算盖住；
+        /// 用户在该屏切到普通窗 → 那扇窗最靠前且不铺满 → 不算盖住。
+        /// 铺满之外还要求无 WS_CAPTION：最大化窗盖满屏 ≠ 全屏内容（副屏没有工作区
+        /// 预留时最大化窗矩形恰好整屏），Edge 全屏视频保留 WS_MAXIMIZE 但没有标题栏，
+        /// 按标题栏区分最稳。</summary>
+        public static bool ScreenCoveredByFullscreen(System.Drawing.Rectangle b)
+        {
+            bool covered = false;
+            EnumWindows((h, l) =>
+            {
+                if (!IsWindowVisible(h) || IsIconic(h)) return true;
+                if ((GetWindowLong(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) != 0) return true;
+                if (DwmGetWindowAttribute(h, DWMWA_CLOAKED, out int cloaked, 4) == 0 && cloaked != 0) return true;
+                GetWindowThreadProcessId(h, out var pid);
+                if (pid == CurrentPid) return true;
+                var cls = new StringBuilder(64);
+                GetClassName(h, cls, 64);
+                var name = cls.ToString();
+                if (name == "Progman" || name == "WorkerW" || name == "Shell_TrayWnd"
+                    || name == "Shell_SecondaryTrayWnd" || name == "Dwm") return true;
+                if (!GetWindowRect(h, out RECT r)) return true;
+                if (r.Left >= b.Right || r.Right <= b.Left || r.Top >= b.Bottom || r.Bottom <= b.Top)
+                    return true; // 不在这块屏上
+                covered = (GetWindowLong(h, GWL_STYLE) & WS_CAPTION) == 0
+                    && r.Left <= b.Left && r.Top <= b.Top && r.Right >= b.Right && r.Bottom >= b.Bottom;
+                return false; // 该屏最靠前的窗已定，停
+            }, IntPtr.Zero);
+            return covered;
+        }
+
+        /// <summary>主屏最靠前的窗是否铺满全屏（不看前台，副屏操作不打断）。</summary>
+        public static bool FullscreenWindowOnPrimary()
+        {
+            foreach (var s in ScreenBounds())
+                if (s.Primary) return ScreenCoveredByFullscreen(s.Bounds);
+            return ScreenCoveredByFullscreen(PrimaryScreenBounds());
+        }
+
         [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
         [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder cls, int nMax);

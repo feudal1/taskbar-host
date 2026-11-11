@@ -113,7 +113,7 @@ namespace TaskbarHost
         /// <summary>不抢焦点地显示（Win+D 之类的窗口隐藏后兜底）。</summary>
         public void KeepVisible()
         {
-            if (Visible) return;
+            if (Visible || Ctx.BarSuppressed) return; // 全屏盖住所有屏时保持隐藏，不复活到视频上
             Native.SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0,
                 Native.SWP_NOACTIVATE | 0x0001 | 0x0002 | 0x0040);
         }
