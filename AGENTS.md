@@ -20,6 +20,10 @@
 - 藏原生任务栏的顺序坑（2026-11-11）：`setworkarea` 的 WM_SETTINGCHANGE 广播会让 explorer 把**副屏任务栏**请回来——`RetakeOverAsync`/`TakeOver` 必须先 ApplyCustomWorkArea 再 ApplyStripOrHide，并在 ~1.2s 后补一发 ApplyStripOrHide 挡异步回弹，否则副屏原生条带会压在我们的条上面。
 - 工作区：助手 `setworkarea`（SPIF_SENDCHANGE）回 ok 但会被原生任务栏 appbar 的 48 保留区立刻盖回，实际工作区 = 原生默认（最大化窗口离底 48，我们 40 高的条放得下）。**别加工作区自愈巡检**——争不过系统，只会每轮刷日志（2026-11-02 试过已删）。
 - 退出恢复工作区：接管时记原生工作区相对屏幕四边的缩进，退出时套到**当前**屏幕（换过分辨率也对）；启动时标记文件 `native-taskbar-hidden.txt` 还在 = 上一个实例没恢复就被杀，存底不可信，底边按 Win11 默认 48。改代码要重新 build 时先停掉在跑的实例（DLL 被锁），可先用临时 `-out` 跑一遍 csc 确认能编译再停。
+- HelperProcess 读循环必须用局部变量捕获进程、退出收尾先 `ReferenceEquals` 再清 `_proc`（2026-11-12 修）：
+  旧助手被杀后其读循环晚一步跑 `_proc = null`，会把刚重开的新助手 Process 对象置成无引用——GC 收掉句柄后
+  新助手 stdin 断开跟着退出，陷入「spawn → GC 收 → 助手进程退出」死循环，条上所有 bridge 数据全空。
+  另：stderr 重定向了必须有人读，否则助手写满 4K 管道缓冲永久卡死（表现为连续超时）。
 - ContextMenuStrip 右键菜单两个坑（2026-11-09 实测）：① `menu.Closed` 里立刻 `Dispose()` 会崩进程——
   ModalMenuFilter 在随后的激活变化处理里还会碰它，ObjectDisposedException 直接带走进程；延一轮消息泵
   `Bar.BeginInvoke(() => menu.Dispose())` 再释放。② 无参 `menu.Show()` 落在屏幕左上角，必须 `menu.Show(Cursor.Position)`。

@@ -166,20 +166,32 @@ namespace TaskbarHost
                 StandardErrorEncoding = new UTF8Encoding(false),
             };
             _proc = Process.Start(psi);
+            var proc = _proc;
             _ = Task.Run(() =>
             {
                 try
                 {
                     string line;
-                    while ((line = _proc.StandardOutput.ReadLine()) != null) OnLine(line.Trim('\r'));
+                    while ((line = proc.StandardOutput.ReadLine()) != null) OnLine(line.Trim('\r'));
                 }
                 catch { /* 进程退出 */ }
-                FaultAll("助手进程退出");
+                bool current;
                 lock (_gate)
                 {
-                    try { if (_proc != null && _proc.HasExited) _proc.Dispose(); } catch { }
-                    _proc = null;
+                    // 旧读循环晚一步收尾时 _proc 可能已是重开的新助手：只许清掉自己这个进程。
+                    // 无条件置空会让新进程的 Process 对象失去引用，GC 收掉句柄后新助手
+                    // stdin 断开跟着退出（2026-11-12「助手进程退出」死循环的根因）。
+                    current = ReferenceEquals(_proc, proc);
+                    if (current) _proc = null;
                 }
+                try { if (!proc.HasExited) proc.Kill(); } catch { }
+                try { proc.Dispose(); } catch { }
+                if (current) FaultAll("助手进程退出");
+            });
+            // stderr 重定向了但没人读：助手写满 4K 管道缓冲就永久卡死（表现为连续超时），后台吸掉。
+            _ = Task.Run(() =>
+            {
+                try { while (proc.StandardError.ReadLine() != null) { } } catch { }
             });
             Log.Info("助手已启动 " + Path.GetFileName(_script));
         }
