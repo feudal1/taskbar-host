@@ -318,6 +318,9 @@ namespace TaskbarHost
         const int WS_CAPTION = 0x00C00000; // WS_BORDER|WS_DLGFRAME：有标题栏的正常窗都带，
                                            // Edge 全屏视频/游戏全屏没有（最大化窗有）
 
+        /// <summary>最近一次 ScreenCoveredByFullscreen 判「盖住」时记下的肇事窗（诊断用）。</summary>
+        public static string LastCoveringWindow;
+
         /// <summary>屏上 Z 序最靠前的正经窗口是否铺满整屏（全屏视频/游戏）。看的是落在该屏的
         /// 第一扇窗而不是前台：焦点挪去副屏时主屏的全屏窗仍是主屏最靠前 → 仍算盖住；
         /// 用户在该屏切到普通窗 → 那扇窗最靠前且不铺满 → 不算盖住。
@@ -347,6 +350,14 @@ namespace TaskbarHost
                     return true; // 主窗面不在这块屏上
                 covered = (GetWindowLong(h, GWL_STYLE) & WS_CAPTION) == 0
                     && r.Left <= b.Left && r.Top <= b.Top && r.Right >= b.Right && r.Bottom >= b.Bottom;
+                if (covered)
+                {
+                    var t = new StringBuilder(128);
+                    GetWindowText(h, t, 128);
+                    string exe = "";
+                    try { exe = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName; } catch { }
+                    LastCoveringWindow = $"cls={name} exe={exe} pid={pid} rect={r.Left},{r.Top}-{r.Right},{r.Bottom} title={t}";
+                }
                 return false; // 该屏最靠前的窗已定，停
             }, IntPtr.Zero);
             return covered;
@@ -363,6 +374,7 @@ namespace TaskbarHost
         [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
         [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder cls, int nMax);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int nMax);
         [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
         public const uint SWP_NOACTIVATE = 0x0010;
         public const int GWL_EXSTYLE = -20;

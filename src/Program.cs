@@ -149,6 +149,8 @@ namespace TaskbarHost
                 var why = games.Count > 0 ? "游戏进程 " + string.Join("/", games) : "主屏全屏窗（游戏/全屏视频）";
                 if (games.Count > 0 && coveredNow) why += " + 全屏窗";
                 Log.Info(why + (suppress ? " → 所有屏都被盖，条隐藏" : " → 条挪副屏"));
+                if (!string.IsNullOrEmpty(Native.LastCoveringWindow))
+                    Log.Info("  盖屏窗: " + Native.LastCoveringWindow);
             }
             else if (!now) Log.Info("全屏窗消失且游戏退出 → 条回主屏");
             else Log.Info(suppress ? "副屏也被全屏盖住 → 条隐藏" : "有可放的屏 → 条恢复显示");
