@@ -321,15 +321,40 @@ namespace TaskbarHost
         /// <summary>最近一次 ScreenCoveredByFullscreen 判「盖住」时记下的肇事窗（诊断用）。</summary>
         public static string LastCoveringWindow;
 
+        /// <summary>全屏窗四边距屏边界的容差（物理像素）。判定是「≈等于单屏」而不是「包含屏」：
+        /// QQ 截图遮罩是一扇窗横跨全部屏幕（0,0-4480,1440），比单屏宽出一整块副屏，
+        /// 按「包含」会误判成全屏内容把条挪走；正经全屏窗与屏边界只差几个像素。</summary>
+        const int FullscreenEdgeTolPx = 8;
+
+        /// <summary>Config.FullscreenIgnoreProcesses 归一化成 exe 名集合（小写、带 .exe）。</summary>
+        static System.Collections.Generic.HashSet<string> FullscreenIgnoreExeSet()
+        {
+            var set = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var list = AppContext.Current?.Config?.FullscreenIgnoreProcesses;
+            if (list != null)
+                foreach (var n in list)
+                {
+                    var k = (n ?? "").Trim();
+                    if (k.Length == 0) continue;
+                    if (!k.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) k += ".exe";
+                    set.Add(k);
+                }
+            return set;
+        }
+
         /// <summary>屏上 Z 序最靠前的正经窗口是否铺满整屏（全屏视频/游戏）。看的是落在该屏的
         /// 第一扇窗而不是前台：焦点挪去副屏时主屏的全屏窗仍是主屏最靠前 → 仍算盖住；
         /// 用户在该屏切到普通窗 → 那扇窗最靠前且不铺满 → 不算盖住。
         /// 铺满之外还要求无 WS_CAPTION：最大化窗盖满屏 ≠ 全屏内容（副屏没有工作区
         /// 预留时最大化窗矩形恰好整屏），Edge 全屏视频保留 WS_MAXIMIZE 但没有标题栏，
-        /// 按标题栏区分最稳。</summary>
+        /// 按标题栏区分最稳。
+        /// 截图遮罩两类排除：① 窗矩形明显超出单屏（跨屏一整窗，见 FullscreenEdgeTolPx）；
+        /// ② 属于 FullscreenIgnoreProcesses 名单（单屏上遮罩恰好等于屏，靠 exe 名认）——
+        /// 命中的窗跳过继续枚举：遮罩盖着全屏视频时仍能认出视频算盖住。</summary>
         public static bool ScreenCoveredByFullscreen(System.Drawing.Rectangle b)
         {
             bool covered = false;
+            var ignore = FullscreenIgnoreExeSet();
             EnumWindows((h, l) =>
             {
                 if (!IsWindowVisible(h) || IsIconic(h)) return true;
@@ -348,16 +373,19 @@ namespace TaskbarHost
                 int cx = (r.Left + r.Right) / 2, cy = (r.Top + r.Bottom) / 2;
                 if (cx < b.Left || cx >= b.Right || cy < b.Top || cy >= b.Bottom)
                     return true; // 主窗面不在这块屏上
-                covered = (GetWindowLong(h, GWL_STYLE) & WS_CAPTION) == 0
-                    && r.Left <= b.Left && r.Top <= b.Top && r.Right >= b.Right && r.Bottom >= b.Bottom;
-                if (covered)
-                {
-                    var t = new StringBuilder(128);
-                    GetWindowText(h, t, 128);
-                    string exe = "";
-                    try { exe = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName; } catch { }
-                    LastCoveringWindow = $"cls={name} exe={exe} pid={pid} rect={r.Left},{r.Top}-{r.Right},{r.Bottom} title={t}";
-                }
+                bool covers = (GetWindowLong(h, GWL_STYLE) & WS_CAPTION) == 0
+                    && Math.Abs(r.Left - b.Left) <= FullscreenEdgeTolPx
+                    && Math.Abs(r.Top - b.Top) <= FullscreenEdgeTolPx
+                    && Math.Abs(r.Right - b.Right) <= FullscreenEdgeTolPx
+                    && Math.Abs(r.Bottom - b.Bottom) <= FullscreenEdgeTolPx;
+                if (!covers) return false; // 该屏最靠前的窗不铺满 → 没盖住，停
+                string exe = "";
+                try { exe = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName; } catch { }
+                if (ignore.Contains(exe + ".exe")) return true; // 截图遮罩，跳过看后面一扇
+                covered = true;
+                var t = new StringBuilder(128);
+                GetWindowText(h, t, 128);
+                LastCoveringWindow = $"cls={name} exe={exe} pid={pid} rect={r.Left},{r.Top}-{r.Right},{r.Bottom} title={t}";
                 return false; // 该屏最靠前的窗已定，停
             }, IntPtr.Zero);
             return covered;
@@ -527,6 +555,10 @@ namespace TaskbarHost
         /// <summary>游戏进程名单（exe 名，大小写不敏感，可带 .exe）：任一在跑条就挪副屏（窗口化/切出桌面也算），全退回主屏。空数组 = 只按全屏判断。</summary>
         public string[] GameProcesses { get; set; } =
             { "GTA5.exe", "GTA5_Enhanced.exe", "FiveM.exe", "left4dead2.exe", "MonsterHunterWorld.exe" };
+        /// <summary>全屏判定忽略的进程名单（截图工具的全屏遮罩窗不算全屏内容）：exe 名，大小写不敏感，
+        /// 可带 .exe。副作用：这些进程真有铺满单屏的无标题栏窗（如 QQ 内看视频全屏）也不会挪条。</summary>
+        public string[] FullscreenIgnoreProcesses { get; set; } =
+            { "QQ.exe", "TIM.exe", "WeChat.exe", "Weixin.exe", "Snipaste.exe" };
         /// <summary>熄屏保持时长：-1 = 直到真实输入为止（默认）；0 = 只灭一次不保持；>0 = 到点撤岗。</summary>
         public int ScreenOffEnforceSeconds { get; set; } = -1;
         /// <summary>一键熄屏同时锁定工作站（Win+L 等效）。屏会灭，回来要解锁。</summary>
@@ -565,6 +597,13 @@ namespace TaskbarHost
                             foreach (var a in arr)
                                 if (a is string gs && gs.Trim().Length > 0) names.Add(gs.Trim());
                             if (names.Count > 0) cfg.GameProcesses = names.ToArray();
+                        }
+                        if (map.ContainsKey("fullscreenIgnoreProcesses") && map["fullscreenIgnoreProcesses"] is System.Collections.ArrayList ignoreArr)
+                        {
+                            var names = new System.Collections.Generic.List<string>();
+                            foreach (var a in ignoreArr)
+                                if (a is string gs && gs.Trim().Length > 0) names.Add(gs.Trim());
+                            cfg.FullscreenIgnoreProcesses = names.ToArray(); // 空数组也认：显式关掉忽略
                         }
                         if (map.ContainsKey("screenOffEnforceSeconds") && map["screenOffEnforceSeconds"] is int e && e >= -1) cfg.ScreenOffEnforceSeconds = e;
                         if (map.ContainsKey("screenOffLock") && map["screenOffLock"] is bool l) cfg.ScreenOffLock = l;

@@ -6,6 +6,7 @@
   "takeOverSystemTaskbar": true,
   "fullscreenToSecondary": true,
   "gameProcesses": ["GTA5.exe", "GTA5_Enhanced.exe", "FiveM.exe", "left4dead2.exe", "MonsterHunterWorld.exe"],
+  "fullscreenIgnoreProcesses": ["QQ.exe", "TIM.exe", "WeChat.exe", "Weixin.exe", "Snipaste.exe"],
   "screenOffEnforceSeconds": -1,
   "screenOffLock": false,
   "trayStripPx": 640
