@@ -24,6 +24,7 @@ namespace TaskbarHost
         VolumePopupForm _volumePopup;
         MenuPopupForm _menuPopup;
         ActivityPopupForm _activityPopup;
+        NotifyPopupForm _notifyPopup;
 
         public Bridge(AppContext ctx) { _ctx = ctx; }
 
@@ -87,6 +88,7 @@ namespace TaskbarHost
                 case "toggleVolumePopup": return ToggleVolumePopup();
                 case "togglePageMenu": return ToggleMenuPopup();
                 case "toggleActivityPopup": return ToggleActivityPopup();
+            case "toggleNotifyPopup": return ToggleNotifyPopup();
                 case "openAppPage": return OpenAppPage(Str(args, 0));
                 case "openTaskManager": return ShellOpen("taskmgr");
                 case "openBluetoothSettings": return ShellOpen("ms-settings:bluetooth");
@@ -568,6 +570,23 @@ namespace TaskbarHost
                 _menuPopup = new MenuPopupForm(_ctx);
                 _menuPopup.Closed += (s, e) => _menuPopup = null;
                 _menuPopup.Show();
+            });
+            return new { success = true, message = "" };
+        }
+
+        object ToggleNotifyPopup()
+        {
+            BeginOnUi(_ctx.Bar, () =>
+            {
+                if (_notifyPopup != null && !_notifyPopup.IsDisposed)
+                {
+                    _notifyPopup.Close();
+                    _notifyPopup = null;
+                    return;
+                }
+                _notifyPopup = new NotifyPopupForm(_ctx);
+                _notifyPopup.Closed += (s, e) => _notifyPopup = null;
+                _notifyPopup.Show();
             });
             return new { success = true, message = "" };
         }

@@ -227,6 +227,20 @@ namespace TaskbarHost
         }
     }
 
+    /// <summary>提示队列弹窗（?notify=1），任务栏右端上方（铃铛键一带）。</summary>
+    public class NotifyPopupForm : WebViewForm
+    {
+        public NotifyPopupForm(AppContext ctx) : base(ctx, Urls.Popup(ctx, "notify"))
+        {
+            var b = ctx.BarTargetScreenBounds();
+            var scale = DpiScale();
+            var w = (int)Math.Round(360 * scale);
+            var h = (int)Math.Round(420 * scale);
+            Bounds = new Rectangle(b.Right - w - (int)(8 * scale),
+                b.Bottom - ctx.BarPhysicalHeight() - h - (int)(4 * scale), w, h);
+        }
+    }
+
     /// <summary>弹窗地址：在应用 URL 的 query 前面加 flag（volume/menu/pad 由页面自行识别）。</summary>
     public static class Urls
     {
