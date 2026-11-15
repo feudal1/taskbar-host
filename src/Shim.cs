@@ -58,6 +58,7 @@ namespace TaskbarHost
     toggleNotifyPopup: () => call('toggleNotifyPopup'),
     toggleSchedulePopup: () => call('toggleSchedulePopup'),
     openAppPage: (t) => call('openAppPage', t),
+    openExternalUrl: (u) => call('openExternalUrl', u),
     openTaskManager: () => call('openTaskManager'),
     openBluetoothSettings: () => call('openBluetoothSettings'),
     btHeadsetStatus: () => call('btHeadsetStatus'),

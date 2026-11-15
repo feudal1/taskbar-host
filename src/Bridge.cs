@@ -92,6 +92,7 @@ namespace TaskbarHost
             case "toggleNotifyPopup": return ToggleNotifyPopup();
                 case "toggleSchedulePopup": return ToggleSchedulePopup();
                 case "openAppPage": return OpenAppPage(Str(args, 0));
+                case "openExternalUrl": return ShellOpen(Str(args, 0));
                 case "openTaskManager": return ShellOpen("taskmgr");
                 case "openBluetoothSettings": return ShellOpen("ms-settings:bluetooth");
                 case "btHeadsetStatus": return Native.BtHeadsetStatus(_ctx.Config.BtDeviceName);
