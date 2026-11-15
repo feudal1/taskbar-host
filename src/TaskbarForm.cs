@@ -241,17 +241,16 @@ namespace TaskbarHost
         }
     }
 
-    /// <summary>日程表弹窗（?schedule=1），任务栏右端上方一块大窗（日程键一带），贴屏边收 8px。</summary>
+    /// <summary>日程表精简弹窗（?schedule=1），任务栏右端上方（日程键一带），只看今天时间轴。</summary>
     public class SchedulePopupForm : WebViewForm
     {
         public SchedulePopupForm(AppContext ctx) : base(ctx, Urls.Popup(ctx, "schedule"))
         {
             var b = ctx.BarTargetScreenBounds();
             var scale = DpiScale();
-            var margin = (int)(8 * scale);
-            var w = Math.Min((int)Math.Round(780 * scale), b.Width - 2 * margin);
-            var h = Math.Min((int)Math.Round(820 * scale), b.Height - ctx.BarPhysicalHeight() - 2 * margin);
-            Bounds = new Rectangle(b.Right - w - margin,
+            var w = (int)Math.Round(420 * scale);
+            var h = (int)Math.Round(560 * scale);
+            Bounds = new Rectangle(b.Right - w - (int)(8 * scale),
                 b.Bottom - ctx.BarPhysicalHeight() - h - (int)(4 * scale), w, h);
         }
     }
