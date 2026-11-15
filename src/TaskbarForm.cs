@@ -189,7 +189,7 @@ namespace TaskbarHost
     /// 三个弹窗都定位在条当前所在屏（游戏全屏时条在副屏，弹窗也去副屏）。</summary>
     public class VolumePopupForm : WebViewForm
     {
-        public VolumePopupForm(AppContext ctx) : base(ctx, Urls.Popup(ctx, "volume"))
+        public VolumePopupForm(AppContext ctx) : base(ctx, Urls.Popup(ctx, "volume"), retryMs: 3000)
         {
             var b = ctx.BarTargetScreenBounds();
             var scale = DpiScale();
@@ -202,7 +202,7 @@ namespace TaskbarHost
     /// <summary>页面菜单弹窗（?menu=1），任务栏左端上方。</summary>
     public class MenuPopupForm : WebViewForm
     {
-        public MenuPopupForm(AppContext ctx) : base(ctx, Urls.Popup(ctx, "menu"))
+        public MenuPopupForm(AppContext ctx) : base(ctx, Urls.Popup(ctx, "menu"), retryMs: 3000)
         {
             var b = ctx.BarTargetScreenBounds();
             var scale = DpiScale();
@@ -216,7 +216,7 @@ namespace TaskbarHost
     /// <summary>活跃度挡位弹窗（?activity=1），任务栏右端上方（活跃度徽章/时钟一带）。</summary>
     public class ActivityPopupForm : WebViewForm
     {
-        public ActivityPopupForm(AppContext ctx) : base(ctx, Urls.Popup(ctx, "activity"))
+        public ActivityPopupForm(AppContext ctx) : base(ctx, Urls.Popup(ctx, "activity"), retryMs: 3000)
         {
             var b = ctx.BarTargetScreenBounds();
             var scale = DpiScale();
@@ -230,7 +230,7 @@ namespace TaskbarHost
     /// <summary>提示队列弹窗（?notify=1），任务栏右端上方（铃铛键一带）。</summary>
     public class NotifyPopupForm : WebViewForm
     {
-        public NotifyPopupForm(AppContext ctx) : base(ctx, Urls.Popup(ctx, "notify"))
+        public NotifyPopupForm(AppContext ctx) : base(ctx, Urls.Popup(ctx, "notify"), retryMs: 3000)
         {
             var b = ctx.BarTargetScreenBounds();
             var scale = DpiScale();
@@ -244,7 +244,7 @@ namespace TaskbarHost
     /// <summary>日程表精简弹窗（?schedule=1），任务栏右端上方（日程键一带），课程表式周网格。</summary>
     public class SchedulePopupForm : WebViewForm
     {
-        public SchedulePopupForm(AppContext ctx) : base(ctx, Urls.Popup(ctx, "schedule"))
+        public SchedulePopupForm(AppContext ctx) : base(ctx, Urls.Popup(ctx, "schedule"), retryMs: 3000)
         {
             var b = ctx.BarTargetScreenBounds();
             var scale = DpiScale();
