@@ -25,6 +25,7 @@ namespace TaskbarHost
         MenuPopupForm _menuPopup;
         ActivityPopupForm _activityPopup;
         NotifyPopupForm _notifyPopup;
+        SchedulePopupForm _schedulePopup;
 
         public Bridge(AppContext ctx) { _ctx = ctx; }
 
@@ -89,6 +90,7 @@ namespace TaskbarHost
                 case "togglePageMenu": return ToggleMenuPopup();
                 case "toggleActivityPopup": return ToggleActivityPopup();
             case "toggleNotifyPopup": return ToggleNotifyPopup();
+                case "toggleSchedulePopup": return ToggleSchedulePopup();
                 case "openAppPage": return OpenAppPage(Str(args, 0));
                 case "openTaskManager": return ShellOpen("taskmgr");
                 case "openBluetoothSettings": return ShellOpen("ms-settings:bluetooth");
@@ -587,6 +589,23 @@ namespace TaskbarHost
                 _notifyPopup = new NotifyPopupForm(_ctx);
                 _notifyPopup.Closed += (s, e) => _notifyPopup = null;
                 _notifyPopup.Show();
+            });
+            return new { success = true, message = "" };
+        }
+
+        object ToggleSchedulePopup()
+        {
+            BeginOnUi(_ctx.Bar, () =>
+            {
+                if (_schedulePopup != null && !_schedulePopup.IsDisposed)
+                {
+                    _schedulePopup.Close();
+                    _schedulePopup = null;
+                    return;
+                }
+                _schedulePopup = new SchedulePopupForm(_ctx);
+                _schedulePopup.Closed += (s, e) => _schedulePopup = null;
+                _schedulePopup.Show();
             });
             return new { success = true, message = "" };
         }

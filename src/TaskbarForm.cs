@@ -241,6 +241,21 @@ namespace TaskbarHost
         }
     }
 
+    /// <summary>日程表弹窗（?schedule=1），任务栏右端上方一块大窗（日程键一带），贴屏边收 8px。</summary>
+    public class SchedulePopupForm : WebViewForm
+    {
+        public SchedulePopupForm(AppContext ctx) : base(ctx, Urls.Popup(ctx, "schedule"))
+        {
+            var b = ctx.BarTargetScreenBounds();
+            var scale = DpiScale();
+            var margin = (int)(8 * scale);
+            var w = Math.Min((int)Math.Round(780 * scale), b.Width - 2 * margin);
+            var h = Math.Min((int)Math.Round(820 * scale), b.Height - ctx.BarPhysicalHeight() - 2 * margin);
+            Bounds = new Rectangle(b.Right - w - margin,
+                b.Bottom - ctx.BarPhysicalHeight() - h - (int)(4 * scale), w, h);
+        }
+    }
+
     /// <summary>弹窗地址：在应用 URL 的 query 前面加 flag（volume/menu/pad 由页面自行识别）。</summary>
     public static class Urls
     {
