@@ -2,6 +2,7 @@
 
 - 仓库职责：C# WinForms + WebView2 桌面任务栏宿主，页面是 ts-assistant 的 `http://localhost:5173/?shell=taskbar`
   （`src/DesktopTaskbar.tsx`），原生能力（隐藏系统任务栏/工作区、窗口列表、托盘、音量、电量）走 `helpers/*.ps1`。
+- 浏览器按标签页展开（2026-11-20）：Chromium 系（Edge/Chrome/Brave/Opera/Vivaldi）窗在 `apps` 里展开成每标签一行——合成负数句柄 `-(hwnd*1000+idx)`，行字段 6 个（句柄/标记/exe/图标b64/是否选中页/标题，老行 4 个），Bridge 按字段数分流；act=min+选页（UIA SelectionItem）、close=Invoke 标签自带关闭按钮（固定标签无关闭钮时选中后 Ctrl+W）、min/alive 解回真实窗。favicon = 按标签 BoundingRectangle `CopyFromScreen` 裁图标区（普通标签在左 ~0.45h、窄固定标签居中），抓前有 WindowFromPoint 遮挡检查——窗被盖住/最小化抓不到就回落 exe 图标，**只缓存成功抓到的**（缓存空结果会永久黑掉）。标签名尾巴的 Edge 状态链（` - 已固定 - 睡眠 - 内存使用率 - xx MB`）用正则截掉。**ps1 无 BOM 会被 PowerShell 按 ANSI(GBK) 读，C# 源码里的 CJK 字面量全部乱码——正则/字符串里的中文一律写 `\uXXXX` 转义**（编译期转义是 ASCII 不受影响）；另外 helper stdout 是 UTF8，客户端用 GBK 读会把 `0x1E` 行分隔符当尾随字节吞掉（Bridge 用 UTF8Encoding 无此坑）。
 - **`extract-helpers.mjs` 已不能直接跑**：helpers 下的 ps1 领先 ts-assistant `electron/main.ts`
   （2026-11-09 的 TrayToolbarDblClick / NotifyExeOf / nkill / FindExeWindow 改进只进了 ps1，没回写 main.ts），
   regen 会把这些弄丢。改窗口/托盘行为直接改 `helpers/*.ps1`，同步把同样改动写进 main.ts 里对应字符串。

@@ -255,6 +255,21 @@ namespace TaskbarHost
 
         // ---------- 窗口列表与切换 ----------
 
+        /// <summary>窗口 id 校验：普通窗 hwnd 是纯数字；浏览器标签页行是 -(hwnd*1000+idx) 负数。</summary>
+        static bool IsHwndId(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return false;
+            var s = id[0] == '-' ? id.Substring(1) : id;
+            return s.Length > 0 && s.All(char.IsDigit);
+        }
+
+        /// <summary>标签页行（负数 id）解码出真实窗口 hwnd；普通行原样返回。</summary>
+        static string ParentHwndOf(string id)
+        {
+            if (id[0] != '-' || !long.TryParse(id, out var v)) return id;
+            return (-v / 1000).ToString();
+        }
+
         async Task<object> ListOpenWindows()
         {
             var line = await _ctx.WindowHelper.SendLineAsync($"apps {Native.CurrentPid}");
@@ -266,32 +281,43 @@ namespace TaskbarHost
                 if (parts.Length < 4 || !long.TryParse(parts[0], out var hwnd)) continue;
                 var minimized = parts[1] == "m";
                 var exePath = parts[2];
-                var title = string.Join("\t", parts, 3, parts.Length - 3);
-                var icon = FileIconDataUrl(exePath);
-                var active = !minimized && _ctx.LastExternalForegroundHwnd == hwnd.ToString();
-                rows.Add(new { hwnd = hwnd.ToString(), title, minimized, active, exePath, iconDataUrl = icon });
+                if (parts.Length >= 6)
+                {
+                    // 浏览器标签页行：合成负数句柄 | 标记 | exe | 图标b64 | 是否选中页 | 标题
+                    var icon = parts[3].Length > 0 ? "data:image/png;base64," + parts[3] : FileIconDataUrl(exePath);
+                    var title = string.Join("\t", parts, 5, parts.Length - 5);
+                    var active = !minimized && parts[4] == "1" && _ctx.LastExternalForegroundHwnd == ParentHwndOf(parts[0]);
+                    rows.Add(new { hwnd = hwnd.ToString(), title, minimized, active, exePath, iconDataUrl = icon });
+                    continue;
+                }
+                var wtitle = string.Join("\t", parts, 3, parts.Length - 3);
+                var wicon = FileIconDataUrl(exePath);
+                var wactive = !minimized && _ctx.LastExternalForegroundHwnd == hwnd.ToString();
+                rows.Add(new { hwnd = hwnd.ToString(), title = wtitle, minimized, active = wactive, exePath, iconDataUrl = wicon });
             }
             return rows;
         }
 
         async Task<object> ToggleOpenWindow(string hwnd)
         {
-            if (string.IsNullOrEmpty(hwnd) || !hwnd.All(char.IsDigit))
+            if (!IsHwndId(hwnd))
                 return new { success = false, message = "窗口无效" };
             var line = await _ctx.WindowHelper.SendLineAsync("apps " + Native.CurrentPid);
             if (string.IsNullOrEmpty(line) || line == "none" || line.StartsWith("err"))
                 return new { success = false, message = "窗口已关闭" };
-            string flag = null;
+            string flag = null, sel = "0";
             foreach (var row in line.Split('\u001e'))
             {
                 var parts = row.Split('\t');
-                if (parts.Length >= 2 && parts[0] == hwnd) { flag = parts[1]; break; }
+                if (parts.Length >= 2 && parts[0] == hwnd) { flag = parts[1]; if (parts.Length >= 6) sel = parts[4]; break; }
             }
             if (flag == null) return new { success = false, message = "窗口已关闭" };
             _ctx.SuppressForegroundTracking = true;
             try
             {
-                var front = flag == "v" && _ctx.LastExternalForegroundHwnd == hwnd;
+                // 标签页行：只有「窗口已在前台且点的就是当前选中页」才最小化，点别的页走 act 切页
+                var front = flag == "v" && _ctx.LastExternalForegroundHwnd == ParentHwndOf(hwnd)
+                    && (hwnd[0] != '-' || sel == "1");
                 var cmd = front ? "min " + hwnd : "act " + hwnd;
                 var reply = await _ctx.WindowHelper.SendLineAsync(cmd);
                 if (reply != "ok") return new { success = false, message = string.IsNullOrEmpty(reply) ? "切换窗口失败" : reply };
@@ -303,7 +329,7 @@ namespace TaskbarHost
         /// <summary>右键关闭窗口：发 WM_CLOSE，程序走正常退出流程（可能弹保存确认）。</summary>
         async Task<object> CloseOpenWindow(string hwnd)
         {
-            if (string.IsNullOrEmpty(hwnd) || !hwnd.All(char.IsDigit))
+            if (!IsHwndId(hwnd))
                 return new { success = false, message = "窗口无效" };
             var reply = await _ctx.WindowHelper.SendLineAsync("close " + hwnd);
             if (reply != "ok")

@@ -9,6 +9,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Windows.Automation;
 using Microsoft.Win32;
 [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 public interface IVolDeviceEnumerator {
@@ -144,6 +145,143 @@ public static class WinAct {
     if (exe.Equals("TextInputHost.exe", StringComparison.OrdinalIgnoreCase)) return false;
     return true;
   }
+  static string San(string s) {
+    return s.Replace("\t", " ").Replace("\r", " ").Replace("\n", " ").Replace("", " ");
+  }
+  // ---------- 浏览器按标签页展开（Chromium 系：UIA TabItem） ----------
+  static readonly string[] BrowserExes = { "msedge.exe", "chrome.exe", "brave.exe", "opera.exe", "vivaldi.exe" };
+  static bool IsBrowserExe(string exe) {
+    foreach (var b in BrowserExes) if (exe.Equals(b, StringComparison.OrdinalIgnoreCase)) return true;
+    return false;
+  }
+  /// <summary>标签页行的合成句柄 = -(真实 hwnd * 1000 + 标签序号)。负数 = 标签页行。</summary>
+  static long TabHwnd(IntPtr hwnd, int idx) { return -(hwnd.ToInt64() * 1000 + idx); }
+  static bool DecodeTabHwnd(long id, out long hwnd, out int idx) {
+    hwnd = 0; idx = 0;
+    if (id >= 0) return false;
+    long v = -id; hwnd = v / 1000; idx = (int)(v % 1000);
+    return true;
+  }
+  /// <summary>浏览器窗口的全部标签页（UIA TabItem，名字非空才算）。</summary>
+  static List<AutomationElement> BrowserTabs(IntPtr hwnd) {
+    var tabs = new List<AutomationElement>();
+    try {
+      var root = AutomationElement.FromHandle(hwnd);
+      var all = root.FindAll(TreeScope.Descendants,
+        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
+      foreach (AutomationElement t in all) {
+        try { if (!string.IsNullOrEmpty(t.Current.Name)) tabs.Add(t); } catch { }
+      }
+    } catch { }
+    return tabs;
+  }
+  /// <summary>Edge/Chrome 在标签名尾巴拼状态（已固定/睡眠/内存使用/视频正在播放…，中英双语），从首个状态词截断。</summary>
+  static string CleanTabName(string raw) {
+    if (string.IsNullOrEmpty(raw)) return "";
+    // 状态词用 \uXXXX 写：本 ps1 无 BOM，PowerShell 按 ANSI 读，字面 CJK 会乱码
+    string cut = System.Text.RegularExpressions.Regex.Replace(raw,
+      "\\s+-\\s+(\u5df2\u56fa\u5b9a|\u7761\u7720|\u5185\u5b58\u4f7f\u7528|\u89c6\u9891\u6b63\u5728\u64ad\u653e|\u6b63\u5728\u64ad\u653e\u97f3\u9891|\u97f3\u9891\u6b63\u5728\u64ad\u653e|\u5df2\u9759\u97f3|Pinned|Sleeping|Memory usage|Video playing|Audio playing|Muted|Unmuted).*$", "");
+    return cut.Trim();
+  }
+  /// <summary>标签页 favicon：从屏幕按标签的 BoundingRectangle 裁图标区。
+  /// 最小化/被遮挡（全屏游戏盖住）时抓不到 → 返回空串，上层回落 exe 图标。</summary>
+  static string CaptureTabIcon(IntPtr hwnd, AutomationElement tab) {
+    try {
+      if (IsIconic(hwnd)) return "";
+      System.Windows.Rect r = tab.Current.BoundingRectangle;
+      if (r.IsEmpty || r.Width < 20 || r.Height < 16) return "";
+      int size = Math.Max(12, (int)Math.Round(r.Height * 0.45));
+      // 普通标签：图标在左 ~0.45h 处（标签外形有内边距）；固定标签是窄方块 → 居中
+      bool narrow = r.Width < r.Height * 1.6;
+      int x = (int)Math.Round(narrow ? r.Left + (r.Width - size) / 2 : r.Left + r.Height * 0.45);
+      int y = (int)Math.Round(r.Top + (r.Height - size) / 2);
+      // 遮挡检查：图标区中点的窗口根必须回本窗，否则会抓到盖在上面的窗的像素
+      POINT pt; pt.x = x + size / 2; pt.y = y + size / 2;
+      IntPtr hit = WindowFromPoint(pt); if (hit == IntPtr.Zero) return "";
+      IntPtr root = GetAncestor(hit, 2); if (root == IntPtr.Zero) root = hit;
+      if (root != hwnd) return "";
+      using (var bmp = new System.Drawing.Bitmap(size, size))
+      using (var g = System.Drawing.Graphics.FromImage(bmp))
+      using (var ms = new System.IO.MemoryStream()) {
+        g.CopyFromScreen(x, y, 0, 0, bmp.Size);
+        bmp.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+        return Convert.ToBase64String(ms.ToArray());
+      }
+    } catch { return ""; }
+  }
+  /// <summary>favicon 按「窗口+原始标签名」缓存——同页不换图标，换页名字变即自动失效。</summary>
+  static readonly Dictionary<string, string> TabIconCache = new Dictionary<string, string>();
+  static string TabIcon(IntPtr hwnd, AutomationElement tab, string rawName) {
+    string key = hwnd.ToInt64() + "|" + rawName;
+    string cached;
+    if (TabIconCache.TryGetValue(key, out cached)) return cached;
+    string png = CaptureTabIcon(hwnd, tab);
+    if (png.Length == 0) return ""; // 抓不到（被盖/最小化）不缓存，窗口露出来时再试
+    if (TabIconCache.Count > 400) TabIconCache.Clear();
+    TabIconCache[key] = png;
+    return png;
+  }
+  /// <summary>选中窗口里的第 idx 个标签页（UIA SelectionItem）。</summary>
+  static bool SelectBrowserTab(IntPtr hwnd, int idx) {
+    var tabs = BrowserTabs(hwnd);
+    if (idx < 0 || idx >= tabs.Count) return false;
+    try {
+      object p;
+      if (tabs[idx].TryGetCurrentPattern(SelectionItemPattern.Pattern, out p)) {
+        ((SelectionItemPattern)p).Select();
+        return true;
+      }
+    } catch { }
+    return false;
+  }
+  /// <summary>关第 idx 个标签页：优先 Invoke 标签自己的「关闭标签页」按钮；
+  /// 固定标签没有关闭按钮时，选中后 Ctrl+W 关当前页。绝不 WM_CLOSE（那会关整个窗口）。</summary>
+  static bool CloseBrowserTab(IntPtr hwnd, int idx) {
+    var tabs = BrowserTabs(hwnd);
+    if (idx < 0 || idx >= tabs.Count) return false;
+    try {
+      var btns = tabs[idx].FindAll(TreeScope.Descendants,
+        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
+      foreach (AutomationElement b in btns) {
+        string n; try { n = b.Current.Name ?? ""; } catch { continue; }
+        if (n.IndexOf("\u5173\u95ed", StringComparison.Ordinal) >= 0
+            || n.IndexOf("Close", StringComparison.OrdinalIgnoreCase) >= 0) {
+          object ip;
+          if (b.TryGetCurrentPattern(InvokePattern.Pattern, out ip)) {
+            ((InvokePattern)ip).Invoke();
+            return true;
+          }
+        }
+      }
+      if (SelectBrowserTab(hwnd, idx)) {
+        System.Threading.Thread.Sleep(120);
+        keybd_event(0x11, 0, 0, UIntPtr.Zero);   // Ctrl
+        keybd_event(0x57, 0, 0, UIntPtr.Zero);   // W
+        keybd_event(0x57, 0, 2, UIntPtr.Zero);
+        keybd_event(0x11, 0, 2, UIntPtr.Zero);
+        return true;
+      }
+    } catch { }
+    return false;
+  }
+  /// <summary>浏览器窗口展开成「每个标签页一行」，返回 true = 已展开。
+  /// 6 字段行：合成句柄 标记 exe 图标b64 是否选中页 标题（老行只有 4 字段，Bridge 按字段数分流）。</summary>
+  static bool EmitBrowserTabs(IntPtr h, string path, bool min, List<string> list) {
+    var tabs = BrowserTabs(h);
+    if (tabs.Count == 0) return false;
+    for (int i = 0; i < tabs.Count; i++) {
+      string raw; try { raw = tabs[i].Current.Name; } catch { raw = ""; }
+      string sel = "0";
+      try {
+        object sp;
+        if (tabs[i].TryGetCurrentPattern(SelectionItemPattern.Pattern, out sp)
+            && ((SelectionItemPattern)sp).Current.IsSelected) sel = "1";
+      } catch { }
+      string icon = min ? "" : TabIcon(h, tabs[i], raw);
+      list.Add(TabHwnd(h, i) + "\t" + (min ? "m" : "v") + "\t" + path + "\t" + icon + "\t" + sel + "\t" + San(CleanTabName(raw)));
+    }
+    return true;
+  }
   public static string Apps(uint selfPid) {
     var list = new List<string>();
     keep = (h, l) => {
@@ -151,7 +289,10 @@ public static class WinAct {
       uint pid; string path = ExePath(h, out pid);
       var title = new StringBuilder(512); GetWindowText(h, title, title.Capacity);
       string text = title.ToString().Replace("\t", " ").Replace("\r", " ").Replace("\n", " ").Replace("\u001e", " ");
-      list.Add(h.ToInt64() + "\t" + (IsParked(h) || IsIconic(h) ? "m" : "v") + "\t" + path + "\t" + text);
+      string exe = System.IO.Path.GetFileName(path);
+      bool min = IsParked(h) || IsIconic(h);
+      if (IsBrowserExe(exe) && EmitBrowserTabs(h, path, min, list)) return true;
+      list.Add(h.ToInt64() + "\t" + (min ? "m" : "v") + "\t" + path + "\t" + text);
       return true;
     };
     EnumWindows(keep, IntPtr.Zero);
@@ -182,6 +323,14 @@ public static class WinAct {
     return list.Count == 0 ? "none" : string.Join("|", list.ToArray());
   }
   public static string Alive(long hwnd) {
+    long rawH; int tabI;
+    if (DecodeTabHwnd(hwnd, out rawH, out tabI)) {
+      IntPtr w = new IntPtr(rawH);
+      if (!IsWindow(w)) return "no";
+      var tt = BrowserTabs(w);
+      if (tabI < 0 || tabI >= tt.Count) return "no";
+      return IsIconic(w) ? "min" : "yes";
+    }
     IntPtr h = new IntPtr(hwnd);
     if (!IsWindow(h)) return "no";
     if (IsParked(h)) return "min";
@@ -250,9 +399,17 @@ public static class WinAct {
     ShowWindow(h, 6);
   }
   public static void Minimize(long hwnd) {
+    long rawH; int tabI;
+    if (DecodeTabHwnd(hwnd, out rawH, out tabI)) hwnd = rawH; // 标签页行最小化整个窗口
     MinimizeHwnd(new IntPtr(hwnd));
   }
   public static string Close(long hwnd) {
+    long rawH; int tabI;
+    if (DecodeTabHwnd(hwnd, out rawH, out tabI)) {
+      IntPtr w = new IntPtr(rawH);
+      if (!IsWindow(w)) return "err no window";
+      return CloseBrowserTab(w, tabI) ? "ok" : "err tab";
+    }
     IntPtr h = new IntPtr(hwnd);
     if (!IsWindow(h)) return "err no window";
     Unpark(h);
@@ -260,6 +417,15 @@ public static class WinAct {
     return "ok";
   }
   public static void Activate(long hwnd) {
+    long rawH; int tabI;
+    if (DecodeTabHwnd(hwnd, out rawH, out tabI)) {
+      IntPtr w = new IntPtr(rawH);
+      if (!IsWindow(w)) return;
+      Activate(rawH);                          // 先恢复并前置窗口
+      System.Threading.Thread.Sleep(80);       // 等窗口起来再选标签页
+      SelectBrowserTab(w, tabI);
+      return;
+    }
     IntPtr h = new IntPtr(hwnd);
     if (!IsWindow(h)) return;
     Unpark(h);
@@ -629,7 +795,7 @@ public static class WinAct {
   }
 }
 '@
-Add-Type -TypeDefinition $src -Language CSharp
+Add-Type -TypeDefinition $src -Language CSharp -ReferencedAssemblies UIAutomationClient,UIAutomationTypes,WindowsBase,System.Drawing
 [WinAct]::EnsureQqPark()
 while ($true) {
   $line = [Console]::In.ReadLine()
