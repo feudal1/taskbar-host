@@ -180,7 +180,7 @@ public static class WinAct {
     if (string.IsNullOrEmpty(raw)) return "";
     // 状态词用 \uXXXX 写：本 ps1 无 BOM，PowerShell 按 ANSI 读，字面 CJK 会乱码
     string cut = System.Text.RegularExpressions.Regex.Replace(raw,
-      "\\s+-\\s+(\u5df2\u56fa\u5b9a|\u7761\u7720|\u5185\u5b58\u4f7f\u7528|\u89c6\u9891\u6b63\u5728\u64ad\u653e|\u6b63\u5728\u64ad\u653e\u97f3\u9891|\u97f3\u9891\u6b63\u5728\u64ad\u653e|\u5df2\u9759\u97f3|Pinned|Sleeping|Memory usage|Video playing|Audio playing|Muted|Unmuted).*$", "");
+      "\\s+-\\s+(\u5df2\u56fa\u5b9a|\u7761\u7720|\u5185\u5b58\u4f7f\u7528|\u89c6\u9891\u6b63\u5728\u64ad\u653e|\u6b63\u5728\u64ad\u653e\u97f3\u9891|\u97f3\u9891\u6b63\u5728\u64ad\u653e|\u5df2\u9759\u97f3|\u5df2\u51bb\u7ed3|Pinned|Sleeping|Memory usage|Video playing|Audio playing|Muted|Unmuted).*$", "");
     return cut.Trim();
   }
   /// <summary>标签页 favicon：从屏幕按标签的 BoundingRectangle 裁图标区。
@@ -230,6 +230,130 @@ public static class WinAct {
         }
       }
     } catch { return ""; }
+  }
+  // ---------- 真实 favicon：读浏览器 History/Favicons SQLite（winsqlite3 系统自带） ----------
+  // 链路：标签标题 → History.urls 查最近匹配的 url → Favicons.icon_mapping 取最大尺寸原图。
+  // 不依赖窗口可见/最小化，比屏幕裁剪清晰；查不到才回落屏幕裁剪。
+  [DllImport("winsqlite3.dll")] static extern int sqlite3_open_v2(byte[] f, out IntPtr db, int flags, IntPtr v);
+  [DllImport("winsqlite3.dll")] static extern int sqlite3_close(IntPtr db);
+  [DllImport("winsqlite3.dll")] static extern int sqlite3_prepare_v2(IntPtr db, byte[] s, int n, out IntPtr st, IntPtr t);
+  [DllImport("winsqlite3.dll")] static extern int sqlite3_step(IntPtr st);
+  [DllImport("winsqlite3.dll")] static extern int sqlite3_finalize(IntPtr st);
+  [DllImport("winsqlite3.dll")] static extern int sqlite3_column_bytes(IntPtr st, int c);
+  [DllImport("winsqlite3.dll")] static extern IntPtr sqlite3_column_blob(IntPtr st, int c);
+  [DllImport("winsqlite3.dll")] static extern IntPtr sqlite3_column_text(IntPtr st, int c);
+  static string SqlText(IntPtr st, int c) {
+    IntPtr p = sqlite3_column_text(st, c);
+    int n = p == IntPtr.Zero ? 0 : sqlite3_column_bytes(st, c);
+    if (n <= 0) return "";
+    var b = new byte[n]; Marshal.Copy(p, b, 0, n);
+    return Encoding.UTF8.GetString(b);
+  }
+  static string SqlEsc(string s) { return s.Replace("'", "''"); }
+  static List<string[]> SqlQuery(string file, string sql, int cols) {
+    var rows = new List<string[]>();
+    IntPtr db;
+    if (sqlite3_open_v2(Encoding.UTF8.GetBytes(file + "\0"), out db, 1, IntPtr.Zero) != 0) return rows;
+    try {
+      IntPtr st;
+      if (sqlite3_prepare_v2(db, Encoding.UTF8.GetBytes(sql + "\0"), -1, out st, IntPtr.Zero) != 0) return rows;
+      try { while (sqlite3_step(st) == 100) { var r = new string[cols]; for (int i = 0; i < cols; i++) r[i] = SqlText(st, i); rows.Add(r); } }
+      finally { sqlite3_finalize(st); }
+    } finally { sqlite3_close(db); }
+    return rows;
+  }
+  static byte[] SqlBlob1(string file, string sql) {
+    IntPtr db;
+    if (sqlite3_open_v2(Encoding.UTF8.GetBytes(file + "\0"), out db, 1, IntPtr.Zero) != 0) return null;
+    try {
+      IntPtr st;
+      if (sqlite3_prepare_v2(db, Encoding.UTF8.GetBytes(sql + "\0"), -1, out st, IntPtr.Zero) != 0) return null;
+      try {
+        if (sqlite3_step(st) != 100) return null;
+        int n = sqlite3_column_bytes(st, 0); if (n <= 0) return null;
+        var b = new byte[n]; Marshal.Copy(sqlite3_column_blob(st, 0), b, 0, n);
+        return b;
+      } finally { sqlite3_finalize(st); }
+    } finally { sqlite3_close(db); }
+  }
+  static string BrowserProfileDir(string exe) {
+    string la = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+    string e = exe.ToLowerInvariant();
+    if (e == "msedge.exe") return System.IO.Path.Combine(la, "Microsoft", "Edge", "User Data", "Default");
+    if (e == "chrome.exe") return System.IO.Path.Combine(la, "Google", "Chrome", "User Data", "Default");
+    if (e == "brave.exe") return System.IO.Path.Combine(la, "BraveSoftware", "Brave-Browser", "User Data", "Default");
+    if (e == "opera.exe") return System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Opera Software", "Opera Stable");
+    if (e == "vivaldi.exe") return System.IO.Path.Combine(la, "Vivaldi", "User Data", "Default");
+    return null;
+  }
+  static DateTime FavDbCopied = DateTime.MinValue;
+  static string FavDbTmp;
+  /// <summary>库文件被浏览器独占，整组（含 wal/shm/journal）拷到临时目录再读。</summary>
+  static void CopyFavDbs(string profile, string exe) {
+    string tmp = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "tb-favdb-" + exe.ToLowerInvariant().Replace(".exe", ""));
+    System.IO.Directory.CreateDirectory(tmp);
+    foreach (var nm in new[] { "History", "Favicons" })
+      foreach (var sx in new[] { "", "-wal", "-shm", "-journal" }) {
+        string s = System.IO.Path.Combine(profile, nm + sx), d = System.IO.Path.Combine(tmp, nm + sx);
+        try { if (System.IO.File.Exists(s)) System.IO.File.Copy(s, d, true); else if (System.IO.File.Exists(d)) System.IO.File.Delete(d); } catch { }
+      }
+    FavDbTmp = tmp; FavDbCopied = DateTime.UtcNow;
+  }
+  static string ToPngB64(byte[] data) {
+    if (data == null || data.Length < 8) return null;
+    if (data[0] == 0x89 && data[1] == 0x50) return Convert.ToBase64String(data); // PNG 直接过
+    try {
+      System.Drawing.Bitmap bmp;
+      if (data[0] == 0 && data[1] == 0 && data[2] == 1 && data[3] == 0)
+        bmp = new System.Drawing.Icon(new System.IO.MemoryStream(data)).ToBitmap();
+      else
+        bmp = new System.Drawing.Bitmap(new System.IO.MemoryStream(data));
+      using (bmp) using (var ms = new System.IO.MemoryStream()) {
+        bmp.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+        return Convert.ToBase64String(ms.ToArray());
+      }
+    } catch { return null; }
+  }
+  static string DbIconLookup(string title) {
+    if (FavDbTmp == null) return null;
+    string hist = System.IO.Path.Combine(FavDbTmp, "History"), fav = System.IO.Path.Combine(FavDbTmp, "Favicons");
+    if (!System.IO.File.Exists(hist) || !System.IO.File.Exists(fav)) return null;
+    var rows = SqlQuery(hist,
+      "SELECT url FROM urls WHERE title='" + SqlEsc(title) + "' ORDER BY last_visit_time DESC LIMIT 1", 1);
+    if (rows.Count == 0 && title.Length > 12) {
+      string pre = title.Substring(0, Math.Min(24, title.Length));
+      rows = SqlQuery(hist,
+        "SELECT url,title FROM urls WHERE title LIKE '" + SqlEsc(pre) + "%' ORDER BY last_visit_time DESC LIMIT 3", 1);
+    }
+    if (rows.Count == 0) return null;
+    byte[] data = SqlBlob1(fav,
+      "SELECT image_data FROM favicon_bitmaps WHERE icon_id IN (" +
+      "SELECT icon_id FROM icon_mapping WHERE page_url='" + SqlEsc(rows[0][0]) + "') ORDER BY width DESC LIMIT 1");
+    return ToPngB64(data);
+  }
+  static readonly Dictionary<string, string> DbIconCache = new Dictionary<string, string>();
+  static readonly Dictionary<string, DateTime> DbIconMiss = new Dictionary<string, DateTime>();
+  /// <summary>按干净标签名查真 favicon；查不到返回 ""。命中永久缓存，没查到 60s 内不重复查。</summary>
+  static string DbTabIcon(string exe, string cleanTitle) {
+    if (cleanTitle.Length == 0) return "";
+    string key = exe + "|" + cleanTitle;
+    string hit;
+    if (DbIconCache.TryGetValue(key, out hit)) return hit;
+    DateTime missAt;
+    if (DbIconMiss.TryGetValue(key, out missAt) && (DateTime.UtcNow - missAt).TotalSeconds < 60) return "";
+    string profile = BrowserProfileDir(exe);
+    string png = null;
+    try {
+      if (profile != null && System.IO.Directory.Exists(profile)) {
+        if (FavDbTmp == null || (DateTime.UtcNow - FavDbCopied).TotalSeconds > 10) CopyFavDbs(profile, exe);
+        png = DbIconLookup(cleanTitle);
+        if (png == null && (DateTime.UtcNow - FavDbCopied).TotalSeconds > 10) { CopyFavDbs(profile, exe); png = DbIconLookup(cleanTitle); }
+      }
+    } catch { }
+    if (png == null) { DbIconMiss[key] = DateTime.UtcNow; return ""; }
+    if (DbIconCache.Count > 400) DbIconCache.Clear();
+    DbIconCache[key] = png;
+    return png;
   }
   /// <summary>favicon 按「窗口+原始标签名」缓存——同页不换图标，换页名字变即自动失效。</summary>
   static readonly Dictionary<string, string> TabIconCache = new Dictionary<string, string>();
@@ -299,8 +423,10 @@ public static class WinAct {
         if (tabs[i].TryGetCurrentPattern(SelectionItemPattern.Pattern, out sp)
             && ((SelectionItemPattern)sp).Current.IsSelected) sel = "1";
       } catch { }
-      string icon = min ? "" : TabIcon(h, tabs[i], raw);
-      list.Add(TabHwnd(h, i) + "\t" + (min ? "m" : "v") + "\t" + path + "\t" + icon + "\t" + sel + "\t" + San(CleanTabName(raw)));
+      string clean = San(CleanTabName(raw));
+      string icon = DbTabIcon(System.IO.Path.GetFileName(path), clean);
+      if (icon.Length == 0 && !min) icon = TabIcon(h, tabs[i], raw); // 库没有 → 屏幕裁剪兜底
+      list.Add(TabHwnd(h, i) + "\t" + (min ? "m" : "v") + "\t" + path + "\t" + icon + "\t" + sel + "\t" + clean);
     }
     return true;
   }
