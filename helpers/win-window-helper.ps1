@@ -190,22 +190,44 @@ public static class WinAct {
       if (IsIconic(hwnd)) return "";
       System.Windows.Rect r = tab.Current.BoundingRectangle;
       if (r.IsEmpty || r.Width < 20 || r.Height < 16) return "";
-      int size = Math.Max(12, (int)Math.Round(r.Height * 0.45));
-      // 普通标签：图标在左 ~0.45h 处（标签外形有内边距）；固定标签是窄方块 → 居中
+      // 图标可能出现的区域：普通标签在左 ~0.30h..1.0h 处；窄固定标签取整宽
       bool narrow = r.Width < r.Height * 1.6;
-      int x = (int)Math.Round(narrow ? r.Left + (r.Width - size) / 2 : r.Left + r.Height * 0.45);
-      int y = (int)Math.Round(r.Top + (r.Height - size) / 2);
+      int x = (int)Math.Round(narrow ? r.Left : r.Left + r.Height * 0.30);
+      int w = Math.Max(8, (int)Math.Round(narrow ? r.Width : r.Height * 0.70));
+      int y = (int)Math.Round(r.Top + r.Height * 0.05);
+      int h = Math.Max(8, (int)Math.Round(r.Height * 0.90));
       // 遮挡检查：图标区中点的窗口根必须回本窗，否则会抓到盖在上面的窗的像素
-      POINT pt; pt.x = x + size / 2; pt.y = y + size / 2;
+      POINT pt; pt.x = x + w / 2; pt.y = y + h / 2;
       IntPtr hit = WindowFromPoint(pt); if (hit == IntPtr.Zero) return "";
       IntPtr root = GetAncestor(hit, 2); if (root == IntPtr.Zero) root = hit;
       if (root != hwnd) return "";
-      using (var bmp = new System.Drawing.Bitmap(size, size))
-      using (var g = System.Drawing.Graphics.FromImage(bmp))
-      using (var ms = new System.IO.MemoryStream()) {
+      using (var bmp = new System.Drawing.Bitmap(w, h))
+      using (var g = System.Drawing.Graphics.FromImage(bmp)) {
         g.CopyFromScreen(x, y, 0, 0, bmp.Size);
-        bmp.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
-        return Convert.ToBase64String(ms.ToArray());
+        // 按左上角背景色自动去边，取图标内容的包围盒（标签底色均匀，图标颜色不同）
+        var bg = bmp.GetPixel(0, 0);
+        int minX = w, minY = h, maxX = -1, maxY = -1;
+        for (int py = 0; py < h; py++)
+          for (int px = 0; px < w; px++) {
+            var c = bmp.GetPixel(px, py);
+            if (Math.Abs(c.R - bg.R) + Math.Abs(c.G - bg.G) + Math.Abs(c.B - bg.B) < 40) continue;
+            if (px < minX) minX = px; if (px > maxX) maxX = px;
+            if (py < minY) minY = py; if (py > maxY) maxY = py;
+          }
+        if (maxX < 0) return ""; // 整块都是背景 → 没图标
+        int cw = maxX - minX + 1, ch = maxY - minY + 1;
+        int outSize = 32;
+        using (var icon = new System.Drawing.Bitmap(outSize, outSize))
+        using (var ig = System.Drawing.Graphics.FromImage(icon))
+        using (var ms = new System.IO.MemoryStream()) {
+          ig.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+          float scale = Math.Min((float)outSize / cw, (float)outSize / ch);
+          float dw = cw * scale, dh = ch * scale;
+          ig.DrawImage(bmp, new System.Drawing.RectangleF((outSize - dw) / 2, (outSize - dh) / 2, dw, dh),
+            new System.Drawing.RectangleF(minX, minY, cw, ch), System.Drawing.GraphicsUnit.Pixel);
+          icon.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+          return Convert.ToBase64String(ms.ToArray());
+        }
       }
     } catch { return ""; }
   }
