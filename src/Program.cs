@@ -229,10 +229,13 @@ namespace TaskbarHost
                 Log.Info("已用默认浏览器打开主页");
         }
 
+        volatile bool _fgInFlight; // 助手慢时 fg 命令会无上限堆积，把 FIFO 挤满——限一个在飞
+
         /// <summary>记录用户正在用的外部前台窗口（与 Electron 端同一协议，400ms 轮询）。</summary>
         void WatchForeground()
         {
-            if (SuppressForegroundTracking) return;
+            if (SuppressForegroundTracking || _fgInFlight) return;
+            _fgInFlight = true;
             _ = WatchForegroundAsync();
         }
 
@@ -250,6 +253,7 @@ namespace TaskbarHost
             {
                 // 下一次轮询再记
             }
+            finally { _fgInFlight = false; }
         }
 
         /// <summary>任务栏条高的物理像素（配置 40 是逻辑像素）。</summary>

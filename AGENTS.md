@@ -25,6 +25,12 @@
   旧助手被杀后其读循环晚一步跑 `_proc = null`，会把刚重开的新助手 Process 对象置成无引用——GC 收掉句柄后
   新助手 stdin 断开跟着退出，陷入「spawn → GC 收 → 助手进程退出」死循环，条上所有 bridge 数据全空。
   另：stderr 重定向了必须有人读，否则助手写满 4K 管道缓冲永久卡死（表现为连续超时）。
+- FIFO 串线坑（2026-11-20 修）：槽超时只把它从 `_slots` 摘掉是不够的——命令若已写出，
+  迟到的响应会被错配给下一个调用方（apps 拿到 fg 的回话→解析成空列表→条上窗口按钮全没，
+  且**不刷任何 WARN**，因为调用"成功"了）。规则：① 超时槽的命令还在 `_outbox` → 摘掉；
+  已上管道 → `ResetLocked` 整体重置（杀进程+清待发+失败全部挂起，新助手起来必然干净）；
+  ② 泵写出前跳过 `Slot.Done` 的项；③ 任何 kill/退出路径都要清 `_outbox`；
+  ④ `fg` 轮询限一个在飞（`_fgInFlight`），助手慢时命令不堆积。
 - ContextMenuStrip 右键菜单两个坑（2026-11-09 实测）：① `menu.Closed` 里立刻 `Dispose()` 会崩进程——
   ModalMenuFilter 在随后的激活变化处理里还会碰它，ObjectDisposedException 直接带走进程；延一轮消息泵
   `Bar.BeginInvoke(() => menu.Dispose())` 再释放。② 无参 `menu.Show()` 落在屏幕左上角，必须 `menu.Show(Cursor.Position)`。

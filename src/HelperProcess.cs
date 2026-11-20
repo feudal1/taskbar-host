@@ -24,13 +24,17 @@ namespace TaskbarHost
                 new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
-        /// <summary>待写命令（FIFO 配对要求按序写），连带自己的槽以便失败时报对地方。</summary>
+        /// <summary>待写命令（FIFO 配对要求按序写），连带自己的槽以便失败时报对地方。
+        /// 用 List 而不是 Queue：超时的槽要能把自己的命令从待发队列里精准摘掉，
+        /// 否则它仍会被写进助手 stdin——响应回来时被错配给下一个调用方，整个 FIFO
+        /// 永久串线（2026-11-20「开着的窗口按钮全没了」的根因：apps 拿到 fg 的回话，
+        /// 解析成空列表静默吞掉，条上只剩固定快捷方式）。</summary>
         class OutItem { public string Line; public Slot Slot; }
 
         readonly string _script;
         readonly object _gate = new();
         readonly List<Slot> _slots = new();
-        readonly Queue<OutItem> _outbox = new();
+        readonly List<OutItem> _outbox = new();
         Process _proc;
         bool _pumping;       // 后台写任务在跑（单写者，保 FIFO）
         int _timeoutStreak;  // 连续超时数：卡死检测，任意回话清零
@@ -44,28 +48,37 @@ namespace TaskbarHost
         public Task<string> SendLineAsync(string line, int timeoutMs = 8000)
         {
             var slot = new Slot();
+            var item = new OutItem { Line = line, Slot = slot };
             lock (_gate)
             {
                 if (_proc == null) Spawn();
                 _slots.Add(slot);
-                _outbox.Enqueue(new OutItem { Line = line, Slot = slot });
+                _outbox.Add(item);
             }
             PumpOutbox();
 
             var timeout = new CancellationTokenSource(timeoutMs);
-            timeout.Token.Register(() =>
-            {
-                bool removed;
-                lock (_gate) removed = _slots.Remove(slot);
-                if (removed)
-                {
-                    slot.Done = true;
-                    var strike = Interlocked.Increment(ref _timeoutStreak);
-                    if (strike >= 3) KillWedged(strike);
-                    slot.Tcs.TrySetException(new Exception("助手命令超时: " + line));
-                }
-            });
+            timeout.Token.Register(() => OnTimeout(slot, item, line));
             return slot.Tcs.Task;
+        }
+
+        /// <summary>超时两分支：命令还在待发队列 → 摘掉即可，协议没脏；
+        /// 已写出/正在写 → 它未来的响应会被错配给下一个调用方（FIFO 永久串线），
+        /// helper 协议没有回执可配对，唯一能保住一致性的办法是重置整个助手。</summary>
+        void OnTimeout(Slot slot, OutItem item, string line)
+        {
+            bool contaminated;
+            int strike;
+            lock (_gate)
+            {
+                if (!_slots.Remove(slot)) return; // 已回话或已被失败
+                slot.Done = true;
+                contaminated = !_outbox.Remove(item); // 不在待发队列 = 已上管道
+                if (contaminated) ResetLocked("命令已写出但响应迟到，重置防串线: " + line);
+                strike = Interlocked.Increment(ref _timeoutStreak);
+            }
+            slot.Tcs.TrySetException(new Exception("助手命令超时: " + line));
+            if (!contaminated && strike >= 3) KillWedged(strike);
         }
 
         /// <summary>单写者泵：逐条取队首命令写到当前助手 stdin（锁外写，最多 5 秒）。
@@ -85,17 +98,23 @@ namespace TaskbarHost
                     Process proc;
                     lock (_gate)
                     {
+                        while (_outbox.Count > 0 && _outbox[0].Slot.Done) _outbox.RemoveAt(0);
                         if (_outbox.Count == 0) { _pumping = false; return; }
-                        item = _outbox.Dequeue();
+                        item = _outbox[0];
+                        _outbox.RemoveAt(0);
                         proc = _proc;
                     }
                     var err = WriteWithTimeout(proc, item.Line);
                     if (err == null) continue;
                     lock (_gate)
                     {
-                        if (err.StartsWith("写超时")) TryKillLocked(); // 不读管道，就地正法
-                        _slots.Remove(item.Slot);
-                        item.Slot.Done = true;
+                        if (err.StartsWith("写超时"))
+                            ResetLocked("助手写超时（卡死不读管道），已重置");
+                        else
+                        {
+                            _slots.Remove(item.Slot);
+                            item.Slot.Done = true;
+                        }
                     }
                     item.Slot.Tcs.TrySetException(new Exception("助手" + err));
                 }
@@ -120,15 +139,31 @@ namespace TaskbarHost
             catch (Exception ex) { return "管道已关闭: " + ex.Message; }
         }
 
-        /// <summary>连续超时视为卡死：杀掉，下次 SendLineAsync 自动 Spawn 新助手。</summary>
+        /// <summary>连续超时视为卡死：整体重置（杀 + 清待发 + 失败挂起调用），
+        /// 下次 SendLineAsync 自动 Spawn 新助手。</summary>
         void KillWedged(int strike)
         {
             lock (_gate)
             {
-                if (_proc == null) return;
-                Log.Info("助手连续超时 " + strike + " 次 → 判卡死杀掉，下次调用重开 " + Path.GetFileName(_script));
                 _timeoutStreak = 0;
-                TryKillLocked();
+                if (_proc == null && _outbox.Count == 0 && _slots.Count == 0) return;
+                Log.Info("助手连续超时 " + strike + " 次 → 判卡死重置 " + Path.GetFileName(_script));
+                ResetLocked("助手连续超时 " + strike + " 次，已重置");
+            }
+        }
+
+        /// <summary>整体重置（调用方必须持有 _gate）：杀进程 + 清待发 + 失败全部挂起调用。
+        /// 杀进程不清 _outbox 的话，旧命令会被写进重开的新助手，响应全部串线。</summary>
+        void ResetLocked(string reason)
+        {
+            TryKillLocked();
+            _outbox.Clear();
+            var pending = new List<Slot>(_slots);
+            _slots.Clear();
+            foreach (var s in pending)
+            {
+                s.Done = true;
+                s.Tcs.TrySetException(new Exception(reason));
             }
         }
 
@@ -203,6 +238,7 @@ namespace TaskbarHost
             {
                 pending = new List<Slot>(_slots);
                 _slots.Clear();
+                _outbox.Clear(); // 进程已死，待发命令不许漏进重开的新助手（串线）
                 foreach (var s in pending) s.Done = true;
             }
             foreach (var s in pending) s.Tcs.TrySetException(new Exception(reason));
@@ -218,8 +254,7 @@ namespace TaskbarHost
         public void Dispose()
         {
             // 直接杀，不解释不等待。以前的阻塞 WriteLine("exit") 会让 AppContext.Quit 永远挂死（退出无效）。
-            lock (_gate) TryKillLocked();
-            FaultAll("助手已停止");
+            lock (_gate) ResetLocked("助手已停止");
         }
     }
 }
