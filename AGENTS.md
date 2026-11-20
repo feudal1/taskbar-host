@@ -28,4 +28,9 @@
 - ContextMenuStrip 右键菜单两个坑（2026-11-09 实测）：① `menu.Closed` 里立刻 `Dispose()` 会崩进程——
   ModalMenuFilter 在随后的激活变化处理里还会碰它，ObjectDisposedException 直接带走进程；延一轮消息泵
   `Bar.BeginInvoke(() => menu.Dispose())` 再释放。② 无参 `menu.Show()` 落在屏幕左上角，必须 `menu.Show(Cursor.Position)`。
+- 弹窗「点外面关闭」（2026-11-20）：五个弹窗统一继承 `PopupForm`（TaskbarForm.cs）——WH_MOUSE_LL 钩子看按下落点
+  在窗外就 `ScheduleOutsideClose` 延时 ~200ms 关，`Deactivate`（Alt-Tab/点别的窗口）同路。**不能立刻关也不能只用
+  Deactivate**：条是 WS_EX_NOACTIVATE，点它弹窗不失焦（所以必须钩子）；而点条上开关按钮那次按下也落窗外，
+  立刻关的话随后的 click→`toggle*Popup` 看到窗已关会把它重开——延时让 toggle 先走「开→关」分支（Electron
+  版用 blur→160ms setTimeout 躲的同一个坑）。按在窗内取消挂起关闭。钩子第一个弹窗装、最后一个卸。
 - 一键熄屏（2026-11-11 三改）：`Native.TurnOffMonitors()` 广播 `SC_MONITORPOWER` 只灭一次，再亮事件（远控连接、显示器重枚举、应用点亮、合成/真实输入）随时会来——旧版 300s 到点撤岗后就没人按回去了（当天日志：巡检结束 8s 后远控一连屏就亮）。现在 `ScreenOffKeeper`（src/ScreenOffKeeper.cs）默认保持**直到真实输入**（`screenOffEnforceSeconds`：-1=默认不限时，0=只灭一次不保持，>0=到点撤岗）：① 1s 巡检照按不误；② UI 线程装 WH_KEYBOARD_LL/WH_MOUSE_LL 钩子，靠 `LLKHF_INJECTED`/`LLMHF_INJECTED` 标志区分真实 vs SendInput 合成输入——只有真实按键/点击/鼠标位移 >15px 才撤岗，合成输入和鼠标微抖不再提前停手（这是相对 GetLastInputInfo 旧判据的关键改进，后者见输入就撤）；③ message-only 窗注册 `GUID_MONITOR_POWER_ON` 通知，屏一亮立刻按回去不等巡检；④ 保持期间持 `ES_SYSTEM_REQUIRED`（S0 Modern Standby 机器上 SC_MONITORPOWER 会拖系统进睡眠）。钩子装不上回退 GetLastInputInfo 判据。`screenOffLock`（默认 false）熄屏同时 `LockWorkStation`。注意：无法阻止屏被点亮（硬件输入/唤醒事件无解），只能尽快按回去。

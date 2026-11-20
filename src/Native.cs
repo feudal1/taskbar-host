@@ -470,6 +470,8 @@ namespace TaskbarHost
         public const int WM_KEYDOWN = 0x0100, WM_SYSKEYDOWN = 0x0104;
         public const int WM_MOUSEMOVE = 0x0200, WM_LBUTTONDOWN = 0x0201, WM_RBUTTONDOWN = 0x0204,
             WM_MBUTTONDOWN = 0x0207, WM_MOUSEWHEEL = 0x020A, WM_XBUTTONDOWN = 0x020B, WM_MOUSEHWHEEL = 0x020E;
+        public const int WM_NCLBUTTONDOWN = 0x00A1, WM_NCRBUTTONDOWN = 0x00A4,
+            WM_NCMBUTTONDOWN = 0x00A7, WM_NCXBUTTONDOWN = 0x00AB;
         public const int WM_POWERBROADCAST = 0x0218;
         public const int PBT_POWERSETTINGCHANGE = 0x8013;
 

@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 
@@ -184,10 +186,122 @@ namespace TaskbarHost
         }
     }
 
+    /// <summary>任务栏弹窗基类：点窗外 / 失焦自动关。
+    /// 「点外面」靠全屏鼠标钩子（WH_MOUSE_LL）不能只用 Deactivate——条是 WS_EX_NOACTIVATE，
+    /// 点它弹窗不失焦，必须让钩子在按下瞬间看落点。
+    /// 关闭走 ~200ms 延时是关键（Electron 版用 blur→160ms setTimeout 躲的同一个坑）：
+    /// 点条上开关按钮（铃铛/音量…）那次按下也落窗外，若立刻 Close，随后 mouseup→click→
+    /// toggle*Popup 看到窗已关会当成「要开」把它重开。延时内窗还开着，toggle 正常走「关」
+    /// 分支；定时器到点窗已关就空跑。按在窗内则取消挂起的关闭（快速点外面又点回来不关）。</summary>
+    public class PopupForm : WebViewForm
+    {
+        Timer _outsideCloseTimer;
+
+        public PopupForm(AppContext ctx, string url, int retryMs = 0) : base(ctx, url, retryMs) { }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            PopupClickHook.Register(this);
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            PopupClickHook.Unregister(this);
+            _outsideCloseTimer?.Dispose();
+            _outsideCloseTimer = null;
+            base.OnFormClosed(e);
+        }
+
+        /// <summary>失焦也走延时关：Alt-Tab / 点其他窗口这些钩子按不到的路。</summary>
+        protected override void OnDeactivate(EventArgs e)
+        {
+            base.OnDeactivate(e);
+            ScheduleOutsideClose();
+        }
+
+        internal void ScheduleOutsideClose()
+        {
+            if (IsDisposed || Disposing) return;
+            if (_outsideCloseTimer == null)
+            {
+                _outsideCloseTimer = new Timer { Interval = 200 };
+                _outsideCloseTimer.Tick += (s, e) =>
+                {
+                    _outsideCloseTimer.Stop();
+                    if (!IsDisposed && !Disposing) Close();
+                };
+            }
+            _outsideCloseTimer.Stop();
+            _outsideCloseTimer.Start();
+        }
+
+        internal void CancelPendingClose() => _outsideCloseTimer?.Stop();
+    }
+
+    /// <summary>全屏鼠标按下钩子：开着 PopupForm 时按下落点在窗外 → 延时关；窗内 → 取消挂起的关闭。
+    /// 第一个弹窗 Register 时装钩，最后一个 Unregister 卸。注册/回调全走 UI 线程（弹窗都在那里创建）。</summary>
+    static class PopupClickHook
+    {
+        static readonly List<PopupForm> _popups = new List<PopupForm>();
+        static IntPtr _hook;
+        static Native.HookProc _proc; // 字段持有防 GC 收掉委托
+
+        public static void Register(PopupForm f)
+        {
+            if (!_popups.Contains(f)) _popups.Add(f);
+            if (_hook == IntPtr.Zero)
+            {
+                _proc ??= Hook;
+                _hook = Native.SetWindowsHookEx(Native.WH_MOUSE_LL, _proc, Native.GetModuleHandle(null), 0);
+                if (_hook == IntPtr.Zero)
+                    Log.Warn("弹窗点外关闭：鼠标钩子装不上，退化为只失焦关");
+            }
+        }
+
+        public static void Unregister(PopupForm f)
+        {
+            _popups.Remove(f);
+            if (_popups.Count == 0 && _hook != IntPtr.Zero)
+            {
+                Native.UnhookWindowsHookEx(_hook);
+                _hook = IntPtr.Zero;
+            }
+        }
+
+        static IntPtr Hook(int nCode, IntPtr wParam, IntPtr lParam)
+        {
+            if (nCode >= 0)
+            {
+                switch (wParam.ToInt32())
+                {
+                    case Native.WM_LBUTTONDOWN:
+                    case Native.WM_RBUTTONDOWN:
+                    case Native.WM_MBUTTONDOWN:
+                    case Native.WM_XBUTTONDOWN:
+                    case Native.WM_NCLBUTTONDOWN:
+                    case Native.WM_NCRBUTTONDOWN:
+                    case Native.WM_NCMBUTTONDOWN:
+                    case Native.WM_NCXBUTTONDOWN:
+                        var s = Marshal.PtrToStructure<Native.MSLLHOOKSTRUCT>(lParam);
+                        var pt = new Point(s.pt.X, s.pt.Y);
+                        foreach (var p in _popups.ToArray())
+                        {
+                            if (p.IsDisposed) continue;
+                            if (p.Bounds.Contains(pt)) p.CancelPendingClose();
+                            else p.ScheduleOutsideClose();
+                        }
+                        break;
+                }
+            }
+            return Native.CallNextHookEx(_hook, nCode, wParam, lParam);
+        }
+    }
+
     /// <summary>音量小弹窗（?volume=1），屏幕居中（右下角被挡住看不见）。
     /// 尺寸沿用 Electron 版（320x480），页面 CSS 的竖滑条按此设计。
     /// 三个弹窗都定位在条当前所在屏（游戏全屏时条在副屏，弹窗也去副屏）。</summary>
-    public class VolumePopupForm : WebViewForm
+    public class VolumePopupForm : PopupForm
     {
         public VolumePopupForm(AppContext ctx) : base(ctx, Urls.Popup(ctx, "volume"), retryMs: 3000)
         {
@@ -200,7 +314,7 @@ namespace TaskbarHost
     }
 
     /// <summary>页面菜单弹窗（?menu=1），任务栏左端上方。</summary>
-    public class MenuPopupForm : WebViewForm
+    public class MenuPopupForm : PopupForm
     {
         public MenuPopupForm(AppContext ctx) : base(ctx, Urls.Popup(ctx, "menu"), retryMs: 3000)
         {
@@ -214,7 +328,7 @@ namespace TaskbarHost
     }
 
     /// <summary>活跃度挡位弹窗（?activity=1），任务栏右端上方（活跃度徽章/时钟一带）。</summary>
-    public class ActivityPopupForm : WebViewForm
+    public class ActivityPopupForm : PopupForm
     {
         public ActivityPopupForm(AppContext ctx) : base(ctx, Urls.Popup(ctx, "activity"), retryMs: 3000)
         {
@@ -228,7 +342,7 @@ namespace TaskbarHost
     }
 
     /// <summary>提示队列弹窗（?notify=1），任务栏右端上方（铃铛键一带）。</summary>
-    public class NotifyPopupForm : WebViewForm
+    public class NotifyPopupForm : PopupForm
     {
         public NotifyPopupForm(AppContext ctx) : base(ctx, Urls.Popup(ctx, "notify"), retryMs: 3000)
         {
@@ -242,7 +356,7 @@ namespace TaskbarHost
     }
 
     /// <summary>日程表精简弹窗（?schedule=1），任务栏右端上方（日程键一带），课程表式周网格。</summary>
-    public class SchedulePopupForm : WebViewForm
+    public class SchedulePopupForm : PopupForm
     {
         public SchedulePopupForm(AppContext ctx) : base(ctx, Urls.Popup(ctx, "schedule"), retryMs: 3000)
         {
