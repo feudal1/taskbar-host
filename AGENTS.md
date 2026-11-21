@@ -25,8 +25,9 @@
 - **UIA 调用必须限时（2026-11-21「动不动没按钮」根因）**：`apps` 的浏览器标签展开（FindAll/InPageDom 祖先链/
   属性读）全是跨进程 COM，浏览器忙或挂起时一次调用能卡几十秒——助手单线程 FIFO，stdin 积满 → 客户端写超时
   → `ResetLocked` 杀助手 → 新 PowerShell 启动 ~2s 里又积 → 连环死亡螺旋几分钟，条上 bridge 数据全空。
-  `UiaBounded<T>`：后台线程跑 + 硬时限丢弃 + 全局只许一个在飞，超时回退普通窗口行绝不堵管道。
-  `apps` 总预算 5s 分给各浏览器窗（`EmitBrowserTabs` 带 budgetMs），`act`/`close`/`alive` 的标签分支同走限时。
+  `UiaBounded<T>`：后台线程跑 + 硬时限丢弃 + 全局只许一个在飞，超时回退普通窗口行绝不堵管道；
+  超时后 `_uiaStuckUntil` 冷却 30s 一律回退（全屏游戏压着时浏览器 UIA 变迟钝，不冷却每秒轮询照样顶满
+  预算堵管道）。`apps` 总预算 5s 分给各浏览器窗（`EmitBrowserTabs` 带 budgetMs），`act`/`close`/`alive` 的标签分支同走限时。
   前端 `DesktopTaskbar.tsx` 兜底：listOpenWindows 失败保留上次列表，连续 10 次才清空（托盘 6 次）。
 - **工作区坏值滞留（2026-11-21，全屏游戏退出后最大化铺不满）**：`RetakeOverAsync` 碰上 helper 死亡窗口会
   整轮失败，旧分辨率的小工作区一直挂到下次显示变化。已加有界重试（8s×3 次，助手重开 ~2s 能接上）。

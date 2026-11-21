@@ -195,7 +195,12 @@ public static class WinAct {
   /// 真卡住时后续 UIA 调用直接落空走回退，绝不堵管道；卡住的线程跑完自清标志。
   /// 调用方拿到的 null = 超时/在飞冲突/内部异常三者之一，统一按「不可用」回退。</summary>
   static int _uiaBusy;
+  /// <summary>上次超时后冷却期（UtcTicks）：全屏游戏压着时浏览器 UIA 会变迟钝，
+  /// 每次 apps 都顶满预算的话每秒轮询仍在管道上排队；卡过一回就冷却 30s，
+  /// 期间一律回退，让 FIFO 恢复畅通（浏览器降级成单窗行，按钮不丢）。</summary>
+  static long _uiaStuckUntil;
   static T UiaBounded<T>(Func<T> work, int budgetMs) where T : class {
+    if (DateTime.UtcNow.Ticks < Interlocked.Read(ref _uiaStuckUntil)) return null;
     if (Interlocked.CompareExchange(ref _uiaBusy, 1, 0) != 0) return null;
     T result = null;
     var done = new ManualResetEventSlim(false);
@@ -205,7 +210,9 @@ public static class WinAct {
     });
     th.IsBackground = true;
     th.Start();
-    return done.Wait(budgetMs) ? result : null;
+    if (done.Wait(budgetMs)) return result;
+    Interlocked.Exchange(ref _uiaStuckUntil, DateTime.UtcNow.AddSeconds(30).Ticks);
+    return null;
   }
   static bool UiaBoundedBool(Func<bool> work, int budgetMs) {
     return UiaBounded<object>(() => work() ? (object)true : null, budgetMs) != null;
