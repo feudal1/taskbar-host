@@ -162,7 +162,20 @@ public static class WinAct {
     long v = -id; hwnd = v / 1000; idx = (int)(v % 1000);
     return true;
   }
-  /// <summary>浏览器窗口的全部标签页（UIA TabItem，名字非空才算）。</summary>
+  /// <summary>元素在网页 DOM 里 = 祖先链上有 Document。网页自己的标签页
+  /// （新标签页频道切换、B站分P等页面内 TabItem）不是浏览器标签条上的页，要剔除。</summary>
+  static bool InPageDom(AutomationElement el) {
+    try {
+      var w = TreeWalker.RawViewWalker;
+      var p = w.GetParent(el);
+      for (int i = 0; p != null && i < 40; i++) {
+        if (p.Current.ControlType == ControlType.Document) return true;
+        p = w.GetParent(p);
+      }
+    } catch { }
+    return false;
+  }
+  /// <summary>浏览器窗口的全部标签页（UIA TabItem，名字非空且不在页面 DOM 里才算）。</summary>
   static List<AutomationElement> BrowserTabs(IntPtr hwnd) {
     var tabs = new List<AutomationElement>();
     try {
@@ -170,7 +183,7 @@ public static class WinAct {
       var all = root.FindAll(TreeScope.Descendants,
         new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
       foreach (AutomationElement t in all) {
-        try { if (!string.IsNullOrEmpty(t.Current.Name)) tabs.Add(t); } catch { }
+        try { if (!string.IsNullOrEmpty(t.Current.Name) && !InPageDom(t)) tabs.Add(t); } catch { }
       }
     } catch { }
     return tabs;
