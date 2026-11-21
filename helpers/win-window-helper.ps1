@@ -188,6 +188,32 @@ public static class WinAct {
     } catch { }
     return tabs;
   }
+  /// <summary>UIA 调用限时跑：FindAll/祖先链/属性读全是跨进程 COM，浏览器窗口忙/挂起时
+  /// 一次调用能卡几十秒——助手单线程 FIFO，一条命令堵住 stdin 就积满，客户端写超时
+  /// 连环杀助手重开，条上所有 bridge 数据全空（「动不动没按钮」的根因）。
+  /// 后台线程执行 + 硬时限内没出结果返回 null 丢弃 + 同时只许一个在飞：
+  /// 真卡住时后续 UIA 调用直接落空走回退，绝不堵管道；卡住的线程跑完自清标志。
+  /// 调用方拿到的 null = 超时/在飞冲突/内部异常三者之一，统一按「不可用」回退。</summary>
+  static int _uiaBusy;
+  static T UiaBounded<T>(Func<T> work, int budgetMs) where T : class {
+    if (Interlocked.CompareExchange(ref _uiaBusy, 1, 0) != 0) return null;
+    T result = null;
+    var done = new ManualResetEventSlim(false);
+    var th = new Thread(() => {
+      try { result = work(); } catch { result = null; }
+      finally { done.Set(); Interlocked.Exchange(ref _uiaBusy, 0); }
+    });
+    th.IsBackground = true;
+    th.Start();
+    return done.Wait(budgetMs) ? result : null;
+  }
+  static bool UiaBoundedBool(Func<bool> work, int budgetMs) {
+    return UiaBounded<object>(() => work() ? (object)true : null, budgetMs) != null;
+  }
+  /// <summary>BrowserTabs 限时版：超时/在飞冲突返回 null（调用方回退），正常返回可能是空列表。</summary>
+  static List<AutomationElement> BrowserTabsBounded(IntPtr hwnd, int budgetMs) {
+    return UiaBounded(() => BrowserTabs(hwnd), budgetMs);
+  }
   /// <summary>Edge/Chrome 在标签名尾巴拼状态（已固定/睡眠/内存使用/视频正在播放…，中英双语），从首个状态词截断。</summary>
   static string CleanTabName(string raw) {
     if (string.IsNullOrEmpty(raw)) return "";
@@ -380,8 +406,8 @@ public static class WinAct {
     TabIconCache[key] = png;
     return png;
   }
-  /// <summary>选中窗口里的第 idx 个标签页（UIA SelectionItem）。</summary>
-  static bool SelectBrowserTab(IntPtr hwnd, int idx) {
+  /// <summary>选中窗口里的第 idx 个标签页（UIA SelectionItem）。无界版，只许在已限时的线程上跑。</summary>
+  static bool SelectBrowserTabRaw(IntPtr hwnd, int idx) {
     var tabs = BrowserTabs(hwnd);
     if (idx < 0 || idx >= tabs.Count) return false;
     try {
@@ -393,9 +419,16 @@ public static class WinAct {
     } catch { }
     return false;
   }
-  /// <summary>关第 idx 个标签页：优先 Invoke 标签自己的「关闭标签页」按钮；
-  /// 固定标签没有关闭按钮时，选中后 Ctrl+W 关当前页。绝不 WM_CLOSE（那会关整个窗口）。</summary>
+  static bool SelectBrowserTab(IntPtr hwnd, int idx) {
+    return UiaBoundedBool(() => SelectBrowserTabRaw(hwnd, idx), 2000);
+  }
   static bool CloseBrowserTab(IntPtr hwnd, int idx) {
+    return UiaBoundedBool(() => CloseBrowserTabRaw(hwnd, idx), 4000);
+  }
+  /// <summary>关第 idx 个标签页：优先 Invoke 标签自己的「关闭标签页」按钮；
+  /// 固定标签没有关闭按钮时，选中后 Ctrl+W 关当前页。绝不 WM_CLOSE（那会关整个窗口）。
+  /// 无界版：内部 BrowserTabs/FindAll 全由外层 UiaBounded 兜底。</summary>
+  static bool CloseBrowserTabRaw(IntPtr hwnd, int idx) {
     var tabs = BrowserTabs(hwnd);
     if (idx < 0 || idx >= tabs.Count) return false;
     try {
@@ -412,7 +445,7 @@ public static class WinAct {
           }
         }
       }
-      if (SelectBrowserTab(hwnd, idx)) {
+      if (SelectBrowserTabRaw(hwnd, idx)) {
         System.Threading.Thread.Sleep(120);
         keybd_event(0x11, 0, 0, UIntPtr.Zero);   // Ctrl
         keybd_event(0x57, 0, 0, UIntPtr.Zero);   // W
@@ -423,11 +456,12 @@ public static class WinAct {
     } catch { }
     return false;
   }
-  /// <summary>浏览器窗口展开成「每个标签页一行」，返回 true = 已展开。
-  /// 6 字段行：合成句柄 标记 exe 图标b64 是否选中页 标题（老行只有 4 字段，Bridge 按字段数分流）。</summary>
-  static bool EmitBrowserTabs(IntPtr h, string path, bool min, List<string> list) {
+  /// <summary>浏览器窗口展开成「每个标签页一行」的实际计算，在 UiaBounded 限时线程里跑。
+  /// 返回 null = 没有标签页/出错；行格式 6 字段：合成句柄 标记 exe 图标b64 是否选中页 标题。</summary>
+  static List<string> BrowserTabRows(IntPtr h, string path, bool min) {
     var tabs = BrowserTabs(h);
-    if (tabs.Count == 0) return false;
+    if (tabs.Count == 0) return null;
+    var rows = new List<string>();
     for (int i = 0; i < tabs.Count; i++) {
       string raw; try { raw = tabs[i].Current.Name; } catch { raw = ""; }
       string sel = "0";
@@ -439,12 +473,21 @@ public static class WinAct {
       string clean = San(CleanTabName(raw));
       string icon = DbTabIcon(System.IO.Path.GetFileName(path), clean);
       if (icon.Length == 0 && !min) icon = TabIcon(h, tabs[i], raw); // 库没有 → 屏幕裁剪兜底
-      list.Add(TabHwnd(h, i) + "\t" + (min ? "m" : "v") + "\t" + path + "\t" + icon + "\t" + sel + "\t" + clean);
+      rows.Add(TabHwnd(h, i) + "\t" + (min ? "m" : "v") + "\t" + path + "\t" + icon + "\t" + sel + "\t" + clean);
     }
+    return rows;
+  }
+  /// <summary>限时展开：返回 true = 已展开；超时/无标签页/在飞冲突 → false 回退普通窗口行。
+  /// budgetMs 由 Apps 按整条命令的总时限分，保证 apps 不会拖到客户端超时。</summary>
+  static bool EmitBrowserTabs(IntPtr h, string path, bool min, List<string> list, int budgetMs) {
+    var rows = UiaBounded(() => BrowserTabRows(h, path, min), budgetMs);
+    if (rows == null) return false;
+    list.AddRange(rows);
     return true;
   }
   public static string Apps(uint selfPid) {
     var list = new List<string>();
+    var sw = System.Diagnostics.Stopwatch.StartNew();
     keep = (h, l) => {
       if (!IsTaskButton(h, selfPid)) return true;
       uint pid; string path = ExePath(h, out pid);
@@ -452,7 +495,10 @@ public static class WinAct {
       string text = title.ToString().Replace("\t", " ").Replace("\r", " ").Replace("\n", " ").Replace("\u001e", " ");
       string exe = System.IO.Path.GetFileName(path);
       bool min = IsParked(h) || IsIconic(h);
-      if (IsBrowserExe(exe) && EmitBrowserTabs(h, path, min, list)) return true;
+      // 总时限：客户端槽超时 8s，留枚举/拼接余量，浏览器展开每窗分剩余预算，超了回退普通行。
+      if (IsBrowserExe(exe)
+          && EmitBrowserTabs(h, path, min, list, (int)Math.Max(300, 5000 - sw.ElapsedMilliseconds)))
+        return true;
       list.Add(h.ToInt64() + "\t" + (min ? "m" : "v") + "\t" + path + "\t" + text);
       return true;
     };
@@ -488,7 +534,8 @@ public static class WinAct {
     if (DecodeTabHwnd(hwnd, out rawH, out tabI)) {
       IntPtr w = new IntPtr(rawH);
       if (!IsWindow(w)) return "no";
-      var tt = BrowserTabs(w);
+      var tt = BrowserTabsBounded(w, 1500);
+      if (tt == null) return "yes"; // UIA 卡住证不了死，保留按钮
       if (tabI < 0 || tabI >= tt.Count) return "no";
       return IsIconic(w) ? "min" : "yes";
     }

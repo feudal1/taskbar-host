@@ -127,17 +127,29 @@ namespace TaskbarHost
 
         async Task RetakeOverAsync()
         {
-            try
+            // helper 恰好在重置/重开时整轮失败的话坏工作区会一直挂到下次显示变化
+            //（2026-11-21 实测：全屏游戏退出瞬间 helper 死着，工作区卡在旧分辨率的小矩形，
+            // 最大化窗口铺不满）。失败有界重试，助手重开 ~2s 就能接上。
+            for (int attempt = 0; ; attempt++)
             {
-                // 先重设工作区再藏任务栏：setworkarea 的 WM_SETTINGCHANGE 广播会让
-                // explorer 把副屏任务栏请回来，先广播后藏才盖得住；再补一发延迟重藏挡异步回弹。
-                await ApplyCustomWorkArea(force: true).ConfigureAwait(false);
-                await ApplyStripOrHide().ConfigureAwait(false);
-                Log.Info($"显示变化后工作区已重设 workArea={_lastAppliedKey}");
-                await Task.Delay(1200).ConfigureAwait(false);
-                if (_active) await ApplyStripOrHide().ConfigureAwait(false);
+                try
+                {
+                    // 先重设工作区再藏任务栏：setworkarea 的 WM_SETTINGCHANGE 广播会让
+                    // explorer 把副屏任务栏请回来，先广播后藏才盖得住；再补一发延迟重藏挡异步回弹。
+                    await ApplyCustomWorkArea(force: true).ConfigureAwait(false);
+                    await ApplyStripOrHide().ConfigureAwait(false);
+                    Log.Info($"显示变化后工作区已重设 workArea={_lastAppliedKey}");
+                    await Task.Delay(1200).ConfigureAwait(false);
+                    if (_active) await ApplyStripOrHide().ConfigureAwait(false);
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    if (attempt >= 3 || !_active) { Log.Warn("重设工作区失败", ex); return; }
+                    Log.Info("重设工作区失败，8s 后重试: " + ex.Message);
+                    await Task.Delay(8000).ConfigureAwait(false);
+                }
             }
-            catch (Exception ex) { Log.Warn("重设工作区失败", ex); }
         }
 
         public void RehideIfNeeded()
