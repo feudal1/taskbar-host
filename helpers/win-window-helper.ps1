@@ -1012,6 +1012,9 @@ public static class WinAct {
 '@
 Add-Type -TypeDefinition $src -Language CSharp -ReferencedAssemblies UIAutomationClient,UIAutomationTypes,WindowsBase,System.Drawing
 [WinAct]::EnsureQqPark()
+# 就绪报文：host 收到 ready 才往 stdin 写（管道几乎没缓冲，启动期间写必超时误判卡死）
+[Console]::Out.WriteLine('ready')
+[Console]::Out.Flush()
 while ($true) {
   $line = [Console]::In.ReadLine()
   if ($null -eq $line) { break }

@@ -22,7 +22,15 @@
 - 藏原生任务栏的顺序坑（2026-11-11）：`setworkarea` 的 WM_SETTINGCHANGE 广播会让 explorer 把**副屏任务栏**请回来——`RetakeOverAsync`/`TakeOver` 必须先 ApplyCustomWorkArea 再 ApplyStripOrHide，并在 ~1.2s 后补一发 ApplyStripOrHide 挡异步回弹，否则副屏原生条带会压在我们的条上面。
 - 工作区：助手 `setworkarea`（SPIF_SENDCHANGE）回 ok 但会被原生任务栏 appbar 的 48 保留区立刻盖回，实际工作区 = 原生默认（最大化窗口离底 48，我们 40 高的条放得下）。**别加工作区自愈巡检**——争不过系统，只会每轮刷日志（2026-11-02 试过已删）。
 - 退出恢复工作区：接管时记原生工作区相对屏幕四边的缩进，退出时套到**当前**屏幕（换过分辨率也对）；启动时标记文件 `native-taskbar-hidden.txt` 还在 = 上一个实例没恢复就被杀，存底不可信，底边按 Win11 默认 48。改代码要重新 build 时先停掉在跑的实例（DLL 被锁），可先用临时 `-out` 跑一遍 csc 确认能编译再停。
-- **UIA 调用必须限时（2026-11-21「动不动没按钮」根因）**：`apps` 的浏览器标签展开（FindAll/InPageDom 祖先链/
+- **stdin 管道几乎没缓冲（2026-11-22 实测，协议级修复）**：子进程不读时**第一条** WriteLineAsync 就阻塞，
+  不是写满才堵——助手执行任何 >5s 的命令、或新 PowerShell 启动没到 ReadLine，写泵就「写超时」误判卡死，
+  杀掉重开启动又超时 → 死亡螺旋（「动不动没按钮」最大根因）。修复：`HelperProcess` 改**严格一问一答**
+  （`_inflight` 同时在飞只一条，响应到才写下一条，写动作永远落在正在读的空管道上）+ **ready 就绪门**
+  （两个 ps1 进读循环前 `WriteLine('ready')`，host 收到才放泵；启动再慢也只是待发排队、不杀进程）。
+  排队超时（未写出）只摘掉不重置、ready 前不计卡死连击；在飞命令 >8s 超时才 `ResetLocked`。
+  **注意 main.ts 内嵌脚本不同步 'ready' 行**——Electron 端读循环没有就绪门，加了会让首个响应错配；
+  内嵌副本保持 Electron 协议版（仅同步了 UiaBounded 这类脚本内部改动）。
+- **UIA 调用必须限时（2026-11-21）**：`apps` 的浏览器标签展开（FindAll/InPageDom 祖先链/
   属性读）全是跨进程 COM，浏览器忙或挂起时一次调用能卡几十秒——助手单线程 FIFO，stdin 积满 → 客户端写超时
   → `ResetLocked` 杀助手 → 新 PowerShell 启动 ~2s 里又积 → 连环死亡螺旋几分钟，条上 bridge 数据全空。
   `UiaBounded<T>`：后台线程跑 + 硬时限丢弃 + 全局只许一个在飞，超时回退普通窗口行绝不堵管道；
