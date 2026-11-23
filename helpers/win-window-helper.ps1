@@ -150,6 +150,8 @@ public static class WinAct {
   }
   // ---------- 浏览器按标签页展开（Chromium 系：UIA TabItem） ----------
   static readonly string[] BrowserExes = { "msedge.exe", "chrome.exe", "brave.exe", "opera.exe", "vivaldi.exe" };
+  /// <summary>浏览器是否按标签页展开（2026-11-23 用户要求不拆：一个窗口一个按钮）。UIA 展开代码保留，改 true 即恢复。</summary>
+  static readonly bool ExpandBrowserTabs = false;
   static bool IsBrowserExe(string exe) {
     foreach (var b in BrowserExes) if (exe.Equals(b, StringComparison.OrdinalIgnoreCase)) return true;
     return false;
@@ -503,7 +505,7 @@ public static class WinAct {
       string exe = System.IO.Path.GetFileName(path);
       bool min = IsParked(h) || IsIconic(h);
       // 总时限：客户端槽超时 8s，留枚举/拼接余量，浏览器展开每窗分剩余预算，超了回退普通行。
-      if (IsBrowserExe(exe)
+      if (ExpandBrowserTabs && IsBrowserExe(exe)
           && EmitBrowserTabs(h, path, min, list, (int)Math.Max(300, 5000 - sw.ElapsedMilliseconds)))
         return true;
       list.Add(h.ToInt64() + "\t" + (min ? "m" : "v") + "\t" + path + "\t" + text);
