@@ -42,6 +42,38 @@ namespace TaskbarHost
         public static System.Drawing.Rectangle PrimaryScreenBounds() =>
             new System.Drawing.Rectangle(0, 0, GetSystemMetrics(0), GetSystemMetrics(1));
 
+        // ---------- 物理内存占用（任务栏徽章，本地直读不占 helper 管道） ----------
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct MEMORYSTATUSEX
+        {
+            public uint dwLength;
+            public uint dwMemoryLoad;
+            public ulong ullTotalPhys;
+            public ulong ullAvailPhys;
+            public ulong ullTotalPageFile;
+            public ulong ullAvailPageFile;
+            public ulong ullTotalVirtual;
+            public ulong ullAvailVirtual;
+            public ulong ullAvailExtendedVirtual;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
+
+        /// <summary>物理内存占用：percent=占用%，usedGb/totalGb 一位小数 GB；失败返回 null。</summary>
+        public static object MemoryStatus()
+        {
+            var st = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
+            if (!GlobalMemoryStatusEx(ref st) || st.ullTotalPhys == 0) return null;
+            return new
+            {
+                percent = (int)st.dwMemoryLoad,
+                usedGb = Math.Round((st.ullTotalPhys - st.ullAvailPhys) / 1073741824.0, 1),
+                totalGb = Math.Round(st.ullTotalPhys / 1073741824.0, 1),
+            };
+        }
+
         // ---------- 多屏枚举（实时，不走 Screen 缓存）与全屏前台判定 ----------
 
         [StructLayout(LayoutKind.Sequential)]

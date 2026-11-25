@@ -14,6 +14,7 @@
 - 开机：由 ts-assistant `start-on-boot.ps1` 的 `Start-TaskbarHost` 在 5173 就绪后拉起（exe 不存在 → 记 boot-status.log 跳过；已在跑 → 跳过）。单实例靠 `Program.cs` 的 Mutex。
 - 日志 `%APPDATA%\work-project-flow\taskbar-host.log`（启动模式、助手进程、接管工作区）。
 - 条上「AI陪玩 开/关」+「AI看摄像头」倒计时是 ts-assistant 页面的事（`GameBuddyBadges`，读 chat-proxy `/api/game-buddy/idle-cam`），本仓库不参与。
+- 条上「内存占用」徽章（2026-11-25）：页面 5s 轮询 `getTaskbarMemory` → Bridge 走 `Native.MemoryStatus()`（GlobalMemoryStatusEx，本地直读不占 helper 管道），返回 `dwMemoryLoad` 百分比 + used/total GB；≥85% 橙色。同类本地指标照此加，别塞 helper FIFO。
 - 截图自检坑：非 DPI 感知进程里 `CopyFromScreen` 抓的是物理屏左上角一块（本机 2560×1440 → 只抓到 1707×960），看不到底部的条；要先 `SetProcessDPIAware()`。远程桌面**断开**时截屏直接失败（句柄无效），`query session` 看状态。
 - 远程桌面换分辨率（用户从不同设备远控，2560×1440 / 1920×1080 / 断开时虚拟屏 3096×2064@250% 来回变）：
   `SystemEvents.DisplaySettingsChanged` / `SessionSwitch`(RemoteConnect/ConsoleConnect/Unlock) → 800ms 去抖 → `TaskbarForm.Relayout()` 按当前主屏重摆 + `NativeTaskbar.RetakeOver()` 补藏原生任务栏（5s 节流但命中不丢，排队补跑——直接丢会把「回主屏」的恢复吞掉，托盘条带留在隐藏态）；另有 5s 巡检（`_keepVisibleTimer`）条不在应在的位置就拉回。屏幕尺寸用 `Native.PrimaryScreenBounds()`（GetSystemMetrics），别用 `Screen.PrimaryScreen`（有缓存）。

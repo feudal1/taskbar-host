@@ -83,6 +83,7 @@ namespace TaskbarHost
                 case "trayIconMenu": return await TrayIconMenu();
                 case "closeTrayApp": return await CloseTrayApp(Str(args, 0));
                 case "getTaskbarBattery": return await GetBattery();
+                case "getTaskbarMemory": return Native.MemoryStatus();
                 case "getTaskbarVolume": return ParseVolume(await win.SendLineAsync("vol"));
                 case "setTaskbarVolume": return ParseVolume(await win.SendLineAsync("volset " + Num(args, 0)));
                 case "toggleTaskbarMute": return ParseVolume(await win.SendLineAsync("volmute"));
