@@ -74,7 +74,7 @@ namespace TaskbarHost
                 case "listOpenWindows": return await ListOpenWindows();
                 case "toggleOpenWindow": return await ToggleOpenWindow(Str(args, 0));
                 case "closeOpenWindow": return await CloseOpenWindow(Str(args, 0));
-                case "openWindowMenu": return await OpenWindowMenu(Bool(args, 0));
+                case "openWindowMenu": return await OpenWindowMenu(Bool(args, 0), Bool(args, 1));
                 case "pinTaskbarShortcut": return PinTaskbarShortcut(Str(args, 0));
                 case "launchExePath": return LaunchExePath(Str(args, 0));
                 case "listTrayIcons": return await ListTrayIcons();
@@ -338,9 +338,10 @@ namespace TaskbarHost
             return new { success = true, message = "" };
         }
 
-        /// <summary>窗口按钮右键菜单：原生弹「固定在任务栏 / 关闭窗口」，返回用户选的动作（取消为空串）。
-        /// canPin=false 时「固定在任务栏」置灰（窗口没有可固定的 exe 路径）。菜单出现在鼠标位置。</summary>
-        Task<object> OpenWindowMenu(bool canPin)
+        /// <summary>窗口按钮右键菜单：原生弹「固定在任务栏 / 打开新窗口 / 关闭窗口」，返回用户选的动作（取消为空串）。
+        /// canPin=false 时「固定在任务栏」「打开新窗口」置灰（窗口没有可固定的 exe 路径）。
+        /// pinned=true 时首项变「取消固定」（action=unpin，删 lnk 不需要 exe 路径，不看 canPin）。菜单出现在鼠标位置。</summary>
+        Task<object> OpenWindowMenu(bool canPin, bool pinned)
         {
             if (_ctx.Bar == null || _ctx.Bar.IsDisposed)
                 return Task.FromResult<object>(new { success = false, message = "没有任务栏窗体", action = "" });
@@ -352,8 +353,8 @@ namespace TaskbarHost
                 {
                     var chosen = "";
                     menu = new ContextMenuStrip();
-                    var pinItem = menu.Items.Add("固定在任务栏", null, (s, e) => chosen = "pin");
-                    pinItem.Enabled = canPin;
+                    var pinItem = menu.Items.Add(pinned ? "取消固定" : "固定在任务栏", null, (s, e) => chosen = pinned ? "unpin" : "pin");
+                    pinItem.Enabled = canPin || pinned;
                     var newItem = menu.Items.Add("打开新窗口", null, (s, e) => chosen = "new");
                     newItem.Enabled = canPin;
                     menu.Items.Add("关闭窗口", null, (s, e) => chosen = "close");

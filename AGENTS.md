@@ -50,6 +50,7 @@
   已上管道 → `ResetLocked` 整体重置（杀进程+清待发+失败全部挂起，新助手起来必然干净）；
   ② 泵写出前跳过 `Slot.Done` 的项；③ 任何 kill/退出路径都要清 `_outbox`；
   ④ `fg` 轮询限一个在飞（`_fgInFlight`），助手慢时命令不堆积。
+- 窗口按钮右键「取消固定」（2026-11-26）：固定快捷方式与其运行中窗口合并成一个按钮时，前端给 `openWindowMenu` 传 `pinned=true`，菜单首项变「取消固定」（action=unpin，前端再调 removeTaskbarShortcut 删 lnk）；未固定的运行窗口仍显示「固定在任务栏」。
 - ContextMenuStrip 右键菜单两个坑（2026-11-09 实测）：① `menu.Closed` 里立刻 `Dispose()` 会崩进程——
   ModalMenuFilter 在随后的激活变化处理里还会碰它，ObjectDisposedException 直接带走进程；延一轮消息泵
   `Bar.BeginInvoke(() => menu.Dispose())` 再释放。② 无参 `menu.Show()` 落在屏幕左上角，必须 `menu.Show(Cursor.Position)`。
