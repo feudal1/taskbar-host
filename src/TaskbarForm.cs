@@ -12,11 +12,19 @@ namespace TaskbarHost
     public class WebViewForm : Form
     {
         protected readonly AppContext Ctx;
-        protected readonly Microsoft.Web.WebView2.WinForms.WebView2 Web = new() { Dock = DockStyle.Fill };
+        protected Microsoft.Web.WebView2.WinForms.WebView2 Web;
         protected CoreWebView2 WebView;
         Timer _retry;
+        bool _initInFlight;
         readonly string _url;
         readonly int _retryMs;
+
+        /// <summary>WebView2 用户数据目录名。弹窗与主条分开（见 PopupForm）：
+        /// 远控/分辨率切换后主条所属浏览器进程组的 COM 通道会坏掉（RPC_E_DISCONNECTED），
+        /// 同组里新建弹窗 webview 必败；换目录 = 换独立浏览器进程组，不受牵连。</summary>
+        protected virtual string UserDataFolderName => "TaskbarHostWebView2";
+        /// <summary>初始化失败是否计入自动重启统计（只有弹窗计，主条不计——主条失败多半是没有运行时，重启无用还会循环）。</summary>
+        protected virtual bool CountInitFailureForRestart => false;
 
         public WebViewForm(AppContext ctx, string url, int retryMs = 0)
         {
@@ -29,7 +37,18 @@ namespace TaskbarHost
             TopMost = true;
             BackColor = Color.FromArgb(27, 27, 27);
             Text = "TaskbarHost";
+            Web = CreateWeb();
             Controls.Add(Web);
+        }
+
+        /// <summary>子类可在此配置新控件（主条要透明底）。每次重建控件都会走这里。</summary>
+        protected virtual void ConfigureWeb(Microsoft.Web.WebView2.WinForms.WebView2 w) { }
+
+        Microsoft.Web.WebView2.WinForms.WebView2 CreateWeb()
+        {
+            var w = new Microsoft.Web.WebView2.WinForms.WebView2 { Dock = DockStyle.Fill };
+            ConfigureWeb(w);
+            return w;
         }
 
         protected override CreateParams CreateParams
@@ -50,12 +69,17 @@ namespace TaskbarHost
 
         async System.Threading.Tasks.Task InitWebviewAsync()
         {
+            if (_initInFlight) return;
+            _initInFlight = true;
             try
             {
                 var dir = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "work-project-flow", "TaskbarHostWebView2");
+                    "work-project-flow", UserDataFolderName);
                 Directory.CreateDirectory(dir);
+                // 每次都用新的 environment + 新控件：Ensure 失败的控件/通道状态不可信，
+                // 复用只会把同一错误再播一遍（旧版重试只 Navigate，WebView 为 null 时等于没重试，
+                // 弹窗永久黑窗——2026-11-27 远控切换后 RPC_E_DISCONNECTED 即此因）。
                 var env = await CoreWebView2Environment.CreateAsync(null, dir);
                 await Web.EnsureCoreWebView2Async(env);
                 WebView = Web.CoreWebView2;
@@ -67,12 +91,15 @@ namespace TaskbarHost
                 WebView.NavigationCompleted += OnNavCompleted;
                 WebView.WindowCloseRequested += (s, e) => Close();
                 WebView.Navigate(_url);
+                WebView2InitGuard.ReportSuccess();
             }
             catch (Exception ex)
             {
                 Log.Warn("WebView2 初始化失败: " + ex.Message);
+                if (CountInitFailureForRestart) WebView2InitGuard.ReportPopupInitFailure();
                 if (_retryMs > 0) ScheduleRetry();
             }
+            finally { _initInFlight = false; }
         }
 
         void OnNavCompleted(object sender, CoreWebView2NavigationCompletedEventArgs e)
@@ -90,7 +117,24 @@ namespace TaskbarHost
                 _retry.Stop();
                 _retry.Dispose();
                 _retry = null;
-                try { WebView?.Navigate(_url); } catch { }
+                if (IsDisposed || Disposing) return;
+                if (WebView != null)
+                {
+                    // webview 已初始化只是页面没加载出来：重导航即可
+                    try { WebView.Navigate(_url); } catch { }
+                    return;
+                }
+                if (_initInFlight) { ScheduleRetry(); return; }
+                // 初始化没成：旧控件可能带着失败的初始化状态，整体换掉再全量重试
+                try
+                {
+                    Controls.Remove(Web);
+                    Web.Dispose();
+                    Web = CreateWeb();
+                    Controls.Add(Web);
+                }
+                catch { }
+                _ = InitWebviewAsync();
             };
             _retry.Start();
         }
@@ -132,11 +176,16 @@ namespace TaskbarHost
         public TaskbarForm(AppContext ctx) : base(ctx, ctx.Config.Url, retryMs: 3000)
         {
             Bounds = ExpectedBounds();
-            // Acrylic 毛玻璃条底：WebView2 透明区透出模糊背景（半透明随背景变），
-            // 窗体本身不透明 → 点击全收、按钮不透明。不支持时退回纯色底。
-            Web.DefaultBackgroundColor = Color.Transparent;
             BackColor = Color.FromArgb(233, 239, 247);
             Native.ApplyBlurBehind(Handle);
+        }
+
+        /// <summary>Acrylic 毛玻璃条底：WebView2 透明区透出模糊背景（半透明随背景变），
+        /// 窗体本身不透明 → 点击全收、按钮不透明。不支持时退回纯色底。
+        /// 注意控件重试时会整体重建，所以透明底必须在 ConfigureWeb 里设，不能只设一次。</summary>
+        protected override void ConfigureWeb(Microsoft.Web.WebView2.WinForms.WebView2 w)
+        {
+            w.DefaultBackgroundColor = Color.Transparent;
         }
 
         /// <summary>条应在的位置：目标屏（平时主屏，游戏全屏时副屏）底部整宽，高 = 配置条高（物理像素）。
@@ -196,6 +245,12 @@ namespace TaskbarHost
     public class PopupForm : WebViewForm
     {
         Timer _outsideCloseTimer;
+
+        /// <summary>弹窗用独立用户数据目录 = 独立浏览器进程组：远控/分辨率切换会把主条那组的
+        /// 跨进程 COM 通道搞坏（新 webview 初始化 RPC_E_DISCONNECTED、弹窗永久黑窗，2026-11-27 实测），
+        /// 进程组一换就不受那边牵连。副作用：本地存储/缓存与主条不共享（弹窗页都是拉 chat-proxy 接口，不依赖）。</summary>
+        protected override string UserDataFolderName => "TaskbarHostWebView2Popups";
+        protected override bool CountInitFailureForRestart => true;
 
         public PopupForm(AppContext ctx, string url, int retryMs = 0) : base(ctx, url, retryMs) { }
 
@@ -377,6 +432,44 @@ namespace TaskbarHost
             var query = new Uri(ctx.Config.Url).Query; // 形如 "?shell=taskbar"
             var originAndPath = ctx.Config.Url.Substring(0, ctx.Config.Url.Length - query.Length);
             return originAndPath + "?" + flag + "=1&" + query.Substring(1);
+        }
+    }
+
+    /// <summary>弹窗 WebView2 初始化失败的最后兜底：进程内 WebView2 状态一旦坏掉（远控/分辨率切换后
+    /// 新 webview 初始化 RPC_E_DISCONNECTED，能连坏几十分钟不重愈），窗内重试也救不回来；
+    /// 而新进程建 webview 实测正常——连续失败几次就直接重启自己，比永久黑窗强。
+    /// 10 分钟内最多重启一次，防运行时整体坏掉时每次点弹窗都重启。</summary>
+    static class WebView2InitGuard
+    {
+        static int _consecutiveFailures;
+        static DateTime _lastRestart = DateTime.MinValue;
+        const int RestartThreshold = 3;
+
+        public static void ReportSuccess() => _consecutiveFailures = 0;
+
+        public static void ReportPopupInitFailure()
+        {
+            _consecutiveFailures++;
+            if (_consecutiveFailures < RestartThreshold) return;
+            if ((DateTime.Now - _lastRestart).TotalMinutes < 10) return;
+            _lastRestart = DateTime.Now;
+            Log.Warn("弹窗 WebView2 连续初始化失败 " + _consecutiveFailures + " 次，自动重启恢复");
+            try
+            {
+                // 延迟 5s 拉起新实例：本进程 Quit 要先把原生任务栏/工作区恢复完（正常 1-2s）。
+                // 万一 Quit 卡住，新实例靠 mutex 排队等（Program.Main 的 WaitOne）也能接上。
+                var psi = new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "cmd.exe",
+                    Arguments = "/c timeout /t 5 /nobreak >nul & start \"\" \"" + Application.ExecutablePath + "\"",
+                    CreateNoWindow = true,
+                    UseShellExecute = false,
+                    WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden,
+                };
+                System.Diagnostics.Process.Start(psi);
+            }
+            catch (Exception ex) { Log.Warn("自动重启拉起失败", ex); }
+            try { AppContext.Current?.Quit(); } catch { }
         }
     }
 }

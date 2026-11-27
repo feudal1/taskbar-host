@@ -10,15 +10,26 @@ namespace TaskbarHost
         static void Main(string[] args)
         {
             Native.EnablePerMonitorDpiAwareness();
-            bool createdNew;
-            using (var mutex = new Mutex(true, "work-project-flow-taskbar-host", out createdNew))
+            // 单实例排队而不是直接退：自动重启（WebView2InitGuard）会先拉新实例再退旧实例，
+            // 旧实例退出清理慢一点时新实例必须等 mutex 释放，直接 return 就把任务栏弄丢了。
+            using (var mutex = new Mutex(false, "work-project-flow-taskbar-host"))
             {
-                if (!createdNew) return;
-                Application.EnableVisualStyles();
-                Application.SetCompatibleTextRenderingDefault(false);
-                Application.ThreadException += (s, e) => Log.Warn("UI 异常", e.Exception);
-                AppDomain.CurrentDomain.UnhandledException += (s, e) => Log.Warn("未处理异常", e.ExceptionObject as Exception);
-                Application.Run(new AppContext(args));
+                bool acquired;
+                try { acquired = mutex.WaitOne(TimeSpan.FromSeconds(60)); }
+                catch (AbandonedMutexException) { acquired = true; } // 上个实例被杀，mutex 已归我们
+                if (!acquired) return;
+                try
+                {
+                    Application.EnableVisualStyles();
+                    Application.SetCompatibleTextRenderingDefault(false);
+                    Application.ThreadException += (s, e) => Log.Warn("UI 异常", e.Exception);
+                    AppDomain.CurrentDomain.UnhandledException += (s, e) => Log.Warn("未处理异常", e.ExceptionObject as Exception);
+                    Application.Run(new AppContext(args));
+                }
+                finally
+                {
+                    try { mutex.ReleaseMutex(); } catch { }
+                }
             }
         }
     }
