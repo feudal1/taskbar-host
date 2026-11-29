@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
@@ -11,6 +12,9 @@ namespace TaskbarHost
     /// <summary>承载任务栏/弹窗页的 WebView2 无边框窗体：置顶、不进任务栏与 Alt-Tab。</summary>
     public class WebViewForm : Form
     {
+        static readonly FieldInfo WebViewControllerField = typeof(Microsoft.Web.WebView2.WinForms.WebView2)
+            .GetField("_coreWebView2Controller", BindingFlags.Instance | BindingFlags.NonPublic);
+
         protected readonly AppContext Ctx;
         protected Microsoft.Web.WebView2.WinForms.WebView2 Web;
         protected CoreWebView2 WebView;
@@ -51,6 +55,31 @@ namespace TaskbarHost
             return w;
         }
 
+        /// <summary>远控/Windows App 切换会话缩放后，WebView2 常保留旧 rasterization scale
+        ///（150% 的条里仍按 250% 画，按钮直接撑满/超出）。自动检测在这条链路不可靠，
+        /// 每次布局按目标显示器实测 DPI 显式校正，并通知父窗位置变化触发内部重算。</summary>
+        public void SyncWebViewRasterScale()
+        {
+            if (Web == null || Web.IsDisposed || WebViewControllerField == null) return;
+            CoreWebView2Controller controller = null;
+            try { controller = WebViewControllerField.GetValue(Web) as CoreWebView2Controller; }
+            catch { }
+            if (controller == null) return;
+            var scale = Native.ScaleForBounds(Bounds);
+            try
+            {
+                controller.ShouldDetectMonitorScaleChanges = false;
+                var old = controller.RasterizationScale;
+                if (Math.Abs(old - scale) > 0.01)
+                {
+                    controller.RasterizationScale = scale;
+                    Log.Info($"WebView2 缩放校正: {old:0.##} → {scale:0.##}");
+                }
+            }
+            catch (Exception ex) { Log.Warn("WebView2 缩放校正失败", ex); }
+            try { controller.NotifyParentWindowPositionChanged(); } catch { }
+        }
+
         protected override CreateParams CreateParams
         {
             get
@@ -83,6 +112,7 @@ namespace TaskbarHost
                 var env = await CoreWebView2Environment.CreateAsync(null, dir);
                 await Web.EnsureCoreWebView2Async(env);
                 WebView = Web.CoreWebView2;
+                SyncWebViewRasterScale();
                 WebView.Settings.AreDefaultContextMenusEnabled = false;
                 WebView.Settings.IsZoomControlEnabled = false;
                 WebView.Settings.IsStatusBarEnabled = false;
@@ -164,10 +194,7 @@ namespace TaskbarHost
                 Native.SWP_NOACTIVATE | 0x0001 | 0x0002 | 0x0040);
         }
 
-        protected static float DpiScale()
-        {
-            using (var g = Graphics.FromHwnd(IntPtr.Zero)) return g.DpiX / 96f;
-        }
+        protected static float DpiScale(Rectangle bounds) => Native.ScaleForBounds(bounds);
     }
 
     /// <summary>主任务栏：主屏底部整宽一条。</summary>
@@ -220,10 +247,14 @@ namespace TaskbarHost
         public bool Relayout()
         {
             var want = ExpectedBounds();
-            if (Bounds == want) return false;
-            Log.Info($"任务栏条归位: {Bounds} → {want}");
-            Bounds = want;
-            return true;
+            var moved = Bounds != want;
+            if (moved)
+            {
+                Log.Info($"任务栏条归位: {Bounds} → {want}");
+                Bounds = want;
+            }
+            SyncWebViewRasterScale();
+            return moved;
         }
 
         /// <summary>主任务栏关不掉（Alt-F4 当隐藏），只能从托盘/退出按钮走 Quit。</summary>
@@ -361,7 +392,7 @@ namespace TaskbarHost
         public VolumePopupForm(AppContext ctx) : base(ctx, Urls.Popup(ctx, "volume"), retryMs: 3000)
         {
             var b = ctx.BarTargetScreenBounds();
-            var scale = DpiScale();
+            var scale = DpiScale(b);
             var w = (int)Math.Round(320 * scale);
             var h = (int)Math.Round(480 * scale);
             Bounds = new Rectangle(b.Left + (b.Width - w) / 2, b.Top + (b.Height - h) / 2, w, h);
@@ -374,7 +405,7 @@ namespace TaskbarHost
         public MenuPopupForm(AppContext ctx) : base(ctx, Urls.Popup(ctx, "menu"), retryMs: 3000)
         {
             var b = ctx.BarTargetScreenBounds();
-            var scale = DpiScale();
+            var scale = DpiScale(b);
             var w = (int)Math.Round(380 * scale);
             var h = (int)Math.Round(620 * scale);
             Bounds = new Rectangle(b.Left + (int)(6 * scale),
@@ -388,7 +419,7 @@ namespace TaskbarHost
         public ActivityPopupForm(AppContext ctx) : base(ctx, Urls.Popup(ctx, "activity"), retryMs: 3000)
         {
             var b = ctx.BarTargetScreenBounds();
-            var scale = DpiScale();
+            var scale = DpiScale(b);
             var w = (int)Math.Round(300 * scale);
             var h = (int)Math.Round(320 * scale);
             Bounds = new Rectangle(b.Right - w - (int)(8 * scale),
@@ -402,7 +433,7 @@ namespace TaskbarHost
         public NotifyPopupForm(AppContext ctx) : base(ctx, Urls.Popup(ctx, "notify"), retryMs: 3000)
         {
             var b = ctx.BarTargetScreenBounds();
-            var scale = DpiScale();
+            var scale = DpiScale(b);
             var w = (int)Math.Round(360 * scale);
             var h = (int)Math.Round(420 * scale);
             Bounds = new Rectangle(b.Right - w - (int)(8 * scale),
@@ -416,7 +447,7 @@ namespace TaskbarHost
         public SchedulePopupForm(AppContext ctx) : base(ctx, Urls.Popup(ctx, "schedule"), retryMs: 3000)
         {
             var b = ctx.BarTargetScreenBounds();
-            var scale = DpiScale();
+            var scale = DpiScale(b);
             var w = (int)Math.Round(720 * scale);
             var h = (int)Math.Round(620 * scale);
             Bounds = new Rectangle(b.Right - w - (int)(8 * scale),

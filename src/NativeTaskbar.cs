@@ -1,6 +1,5 @@
 using System;
 using System.Diagnostics;
-using System.Drawing;
 using System.IO;
 using System.Text;
 using System.Threading.Tasks;
@@ -62,13 +61,7 @@ namespace TaskbarHost
             _lastStripMeasured = px;
         }
 
-        int BarPhysicalPx()
-        {
-            var cfg = AppContext.Current.Config;
-            float dpi;
-            using (var g = Graphics.FromHwnd(IntPtr.Zero)) dpi = g.DpiX;
-            return Math.Max(1, (int)Math.Round(cfg.BarHeight * dpi / 96f));
-        }
+        int BarPhysicalPx() => AppContext.Current.BarPhysicalHeight();
 
         public async void TakeOver()
         {
@@ -179,7 +172,7 @@ namespace TaskbarHost
 
         static float DpiScale()
         {
-            using (var g = Graphics.FromHwnd(IntPtr.Zero)) return g.DpiX / 96f;
+            return Native.ScaleForBounds(Native.PrimaryScreenBounds());
         }
 
         async Task ApplyCustomWorkArea(bool force = false)

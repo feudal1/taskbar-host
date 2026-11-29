@@ -267,11 +267,12 @@ namespace TaskbarHost
             finally { _fgInFlight = false; }
         }
 
-        /// <summary>任务栏条高的物理像素（配置 40 是逻辑像素）。</summary>
+        /// <summary>任务栏条高的物理像素（配置 40 是逻辑像素）。按目标屏实时 DPI 算，
+        /// 远程桌面换缩放后不能沿用进程启动时的系统 DPI。</summary>
         public int BarPhysicalHeight()
         {
-            using (var g = System.Drawing.Graphics.FromHwnd(IntPtr.Zero))
-                return Math.Max(1, (int)Math.Round(Config.BarHeight * g.DpiX / 96f));
+            var scale = Native.ScaleForBounds(BarTargetScreenBounds());
+            return Math.Max(1, (int)Math.Round(Config.BarHeight * scale));
         }
 
         /// <summary>当前原生托盘条带实测宽（0 = 没露条带/条在副屏）。TaskbarForm 据此给右端让位。</summary>

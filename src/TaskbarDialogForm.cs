@@ -13,7 +13,7 @@ namespace TaskbarHost
         /// <param name="barBounds">条当前所在屏的矩形——弹窗定位到那块屏右下（之前写死主屏，条在副屏时确认框弹到看不见的地方）。</param>
         public TaskbarDialogForm(string message, bool confirm, int barHeightPx, Rectangle barBounds)
         {
-            var scale = Native.UiScale();
+            var scale = Native.ScaleForBounds(barBounds);
             var w = (int)(400 * scale);
             var h = (int)(176 * scale);
             FormBorderStyle = FormBorderStyle.None;

@@ -21,6 +21,27 @@ namespace TaskbarHost
         }
 
         [DllImport("user32.dll")]
+        static extern IntPtr MonitorFromPoint(POINT pt, uint flags);
+
+        [DllImport("shcore.dll")]
+        static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
+        /// <summary>指定矩形所在显示器的实时 DPI 缩放。Graphics.FromHwnd(0) 在远程桌面切换缩放后有缓存/滞后，
+        /// 任务栏高度与 WebView2 rasterization scale 都必须按目标显示器现值算。</summary>
+        public static float ScaleForBounds(System.Drawing.Rectangle bounds)
+        {
+            try
+            {
+                var pt = new POINT { X = bounds.Left + bounds.Width / 2, Y = bounds.Bottom - 1 };
+                var mon = MonitorFromPoint(pt, 2); // MONITOR_DEFAULTTONEAREST
+                if (mon != IntPtr.Zero && GetDpiForMonitor(mon, 0, out var dpiX, out _) == 0 && dpiX > 0)
+                    return dpiX / 96f;
+            }
+            catch { }
+            return UiScale();
+        }
+
+        [DllImport("user32.dll")]
         static extern bool SetProcessDpiAwarenessContext(IntPtr value);
 
         static readonly IntPtr DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = new IntPtr(-4);
