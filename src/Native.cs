@@ -544,9 +544,79 @@ namespace TaskbarHost
         interface ITipInvocation { void Toggle(IntPtr hwnd); }
 
         [DllImport("user32.dll")] static extern IntPtr GetDesktopWindow();
+        [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+        const int SW_RESTORE = 9;
+        const uint SWP_SHOWWINDOW = 0x0040;
+
+        static Process FindOnScreenKeyboard()
+        {
+            foreach (var process in Process.GetProcessesByName("osk"))
+            {
+                process.Refresh();
+                if (!process.HasExited && process.MainWindowHandle != IntPtr.Zero) return process;
+                process.Dispose();
+            }
+            return null;
+        }
+
+        static void SizeOnScreenKeyboard(IntPtr hWnd)
+        {
+            var screen = PrimaryScreenBounds();
+            var width = Math.Max(760, screen.Width * 84 / 100);
+            var height = Math.Max(300, screen.Height * 44 / 100);
+            width = Math.Min(width, Math.Max(320, screen.Width - 24));
+            height = Math.Min(height, Math.Max(240, screen.Height - 88));
+            var x = screen.Left + (screen.Width - width) / 2;
+            var y = screen.Bottom - height - 48;
+            if (y < screen.Top + 8) y = screen.Top + 8;
+            ShowWindow(hWnd, SW_RESTORE);
+            SetWindowPos(hWnd, IntPtr.Zero, x, y, width, height, SWP_SHOWWINDOW);
+        }
 
         public static void ToggleTouchKeyboard()
         {
+            var existing = FindOnScreenKeyboard();
+            if (existing != null)
+            {
+                var existingWnd = existing.MainWindowHandle;
+                if (existingWnd != IntPtr.Zero)
+                {
+                    if (IsWindowVisible(existingWnd) && !IsIconic(existingWnd)) existing.CloseMainWindow();
+                    else SizeOnScreenKeyboard(existingWnd);
+                    existing.Dispose();
+                    return;
+                }
+                existing.Dispose();
+            }
+
+            Process process = null;
+            try { process = Process.Start(new ProcessStartInfo("osk.exe") { UseShellExecute = true }); }
+            catch { }
+            var watch = Stopwatch.StartNew();
+            while (watch.ElapsedMilliseconds < 3000)
+            {
+                if (process != null)
+                {
+                    process.Refresh();
+                    if (process.MainWindowHandle != IntPtr.Zero) break;
+                }
+                var found = FindOnScreenKeyboard();
+                if (found != null)
+                {
+                    if (process != null && process.Id != found.Id) process.Dispose();
+                    process = found;
+                    break;
+                }
+                System.Threading.Thread.Sleep(100);
+            }
+            if (process != null && process.MainWindowHandle != IntPtr.Zero)
+            {
+                SizeOnScreenKeyboard(process.MainWindowHandle);
+                process.Dispose();
+                return;
+            }
+            if (process != null) process.Dispose();
+
             var host = new UIHostNoLaunch();
             try { ((ITipInvocation)host).Toggle(GetDesktopWindow()); }
             finally { Marshal.ReleaseComObject(host); }
