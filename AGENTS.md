@@ -16,6 +16,7 @@
   regen 会把这些弄丢。改窗口/托盘行为直接改 `helpers/*.ps1`，同步把同样改动写进 main.ts 里对应字符串。
 - 构建：`node build.mjs`（Roslyn csc + WebView2 net462 DLL 首次自动下载到 `tools/`，无需 dotnet SDK）。
   产物 `TaskbarHost.exe` 已 gitignore，**改完源码必须重新 build，开机脚本只认编译好的 exe**。
+- **工作区完整性标签坑（2026-12-15）**：DSH/Codex 沙箱可能在 `E:\code` 留下 `Low Mandatory Label`（`icacls E:\code` 可见；`icacls E:\code /setintegritylevel ...` 设置后会影响整棵子树）。从被标低的工作区启动的 exe 会被 Windows 降级运行（High 父进程起 Low/Medium 标签的 exe → 进程就是 Low/Medium），低完整性进程写不了 `%APPDATA%`/`%LOCALAPPDATA%`：`Log.Write` 的异常被 catch 吞掉（日志停更、连启动行都没有）、WebView2 控制器创建 `E_ACCESSDENIED` 初始化失败 → **条在（或被全屏遮住）但没有任何按钮**；修法 `icacls E:\code /setintegritylevel (OI)(CI)High` / 清标签（清后可按父进程 High 运行）。`restart-taskbar-host.ps1` 和 ts-assistant `start-on-boot.ps1` 的 `Start-TaskbarHost` 启动前都会 `icacls TaskbarHost.exe /setintegritylevel High` 兜底，防再次复发；清标签后高频启动注意 `icacls` 递归大目录会阻塞约 2 分钟。
 - 配置 `taskbar-host.json`（exe 旁边，gitignore；样例 `taskbar-host.example.json`）：
   - `mode`：`bar`（默认，2026-11-02 恢复）= 显示任务栏条 + 托盘；`launcher` = 10-04 的行为，只用默认浏览器开一次主页，不显示条。
   - `takeOverSystemTaskbar`：`true`（默认）隐藏 Windows 原生任务栏并缩工作区，退出（托盘「退出」/条上「退出」）恢复；`false` 只显示我们的条，底部会和系统任务栏重叠。
